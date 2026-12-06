@@ -29,6 +29,7 @@ class _StubLLM:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
+        model_override: str | None = None,
     ) -> LLMCompletion:
         self.calls.append(messages)
         return LLMCompletion(content=self.reply)

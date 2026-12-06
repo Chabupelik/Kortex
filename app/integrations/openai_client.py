@@ -27,9 +27,10 @@ class OpenAIClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
+        model_override: str | None = None,
     ) -> LLMCompletion:
         kwargs: dict[str, Any] = {
-            "model": self._chat_model,
+            "model": model_override or self._chat_model,
             "messages": messages,
             "temperature": temperature,
         }

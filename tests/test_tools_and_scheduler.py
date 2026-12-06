@@ -56,6 +56,7 @@ class _ToolLLMClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
+        model_override: str | None = None,
     ) -> LLMCompletion:
         self.calls.append({"messages": messages, "tools": tools})
         if self.completions:

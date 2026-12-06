@@ -4,6 +4,7 @@ from app.services.assistant_service import (
     HistoryMessageProtocol,
     LLMClientProtocol,
 )
+from app.services.code_runner_service import CodeRunnerService
 from app.services.forward_buffer_service import (
     ForwardBufferService,
     ForwardedItem,
@@ -17,6 +18,7 @@ from app.services.task_service import TaskService
 __all__ = [
     "AssistantService",
     "ChatHistoryProtocol",
+    "CodeRunnerService",
     "ForwardBufferService",
     "ForwardedItem",
     "HistoryMessageProtocol",

@@ -13,11 +13,18 @@ from app.services.forward_buffer_service import (
     ForwardedItem,
     PendingForwardBatch,
 )
+from app.utils.documents import (
+    extract_document_text,
+    guess_image_mime,
+    is_image_document,
+)
 from app.utils.telegram import answer_long, build_user_context, extract_reply_text
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="assistant_chat")
+
+_MAX_TELEGRAM_FILE_BYTES = 15 * 1024 * 1024
 
 
 def _format_forward_count_prompt(count: int) -> str:
@@ -52,6 +59,46 @@ async def _extract_forwarded_text(
         except Exception:
             logger.exception("Failed to transcribe forwarded voice message")
         return "[Голосовое сообщение]"
+
+    if (
+        message.document is not None
+        and message.bot is not None
+        and not is_image_document(
+            message.document.mime_type, message.document.file_name
+        )
+        and (message.document.file_size or 0) <= _MAX_TELEGRAM_FILE_BYTES
+    ):
+        name = message.document.file_name or "file.txt"
+        buffer = io.BytesIO()
+        try:
+            await message.bot.download(message.document, destination=buffer)
+            extracted = extract_document_text(buffer.getvalue(), name, max_chars=1500)
+            if extracted:
+                prefix = f"{text}\n" if text else ""
+                return f"{prefix}[Документ {name}]:\n{extracted}"
+        except Exception:
+            logger.warning("Could not parse forwarded document %s", name)
+        return f"[Документ: {name}]"
+
+    if (
+        message.document is not None
+        and message.bot is not None
+        and not is_image_document(
+            message.document.mime_type, message.document.file_name
+        )
+        and (message.document.file_size or 0) <= _MAX_TELEGRAM_FILE_BYTES
+    ):
+        name = message.document.file_name or "file.txt"
+        buffer = io.BytesIO()
+        try:
+            await message.bot.download(message.document, destination=buffer)
+            extracted = extract_document_text(buffer.getvalue(), name, max_chars=1500)
+            if extracted:
+                prefix = f"{text}\n" if text else ""
+                return f"{prefix}[Документ {name}]:\n{extracted}"
+        except Exception:
+            logger.warning("Could not parse forwarded document %s", name)
+        return f"[Документ: {name}]"
 
     if text:
         return text
@@ -184,6 +231,114 @@ async def handle_voice_message(
         else reply.text
     )
     await answer_long(message, response_text)
+
+
+@router.message(F.photo)
+async def handle_photo_message(
+    message: types.Message,
+    assistant_service: AssistantService,
+    forward_buffer: ForwardBufferService | None = None,
+) -> None:
+    if not message.photo or message.bot is None:
+        return
+
+    largest = message.photo[-1]
+    if (largest.file_size or 0) > _MAX_TELEGRAM_FILE_BYTES:
+        await message.answer("Изображение слишком большое (макс. 15 МБ).")
+        return
+
+    from_user = getattr(message, "from_user", None)
+    user_id = from_user.id if from_user is not None else None
+    extra_context, prompt_ref = _consume_pending_forwards(forward_buffer, user_id)
+    await _clear_forward_prompt_markup(message.bot, prompt_ref)
+
+    user_context = build_user_context(
+        from_user,
+        getattr(message, "chat", None),
+        input_mode="text",
+        reply_to_text=extract_reply_text(message),
+    )
+    buffer = io.BytesIO()
+    try:
+        await message.bot.download(largest, destination=buffer)
+        reply = await assistant_service.handle_image(
+            image_bytes=buffer.getvalue(),
+            mime_type="image/jpeg",
+            caption=message.caption,
+            user_id=user_id,
+            user_context=user_context,
+            extra_context=extra_context,
+        )
+    except Exception:
+        logger.exception("Failed to process photo message")
+        await message.answer(
+            "Не удалось обработать изображение. Проверь модель или попробуй позже.",
+            parse_mode=None,
+        )
+        return
+
+    await answer_long(message, reply.text)
+
+
+@router.message(F.document)
+async def handle_document_message(
+    message: types.Message,
+    assistant_service: AssistantService,
+    forward_buffer: ForwardBufferService | None = None,
+) -> None:
+    if message.document is None or message.bot is None:
+        return
+
+    doc = message.document
+    if (doc.file_size or 0) > _MAX_TELEGRAM_FILE_BYTES:
+        await message.answer("Файл слишком большой (макс. 15 МБ).")
+        return
+
+    from_user = getattr(message, "from_user", None)
+    user_id = from_user.id if from_user is not None else None
+    extra_context, prompt_ref = _consume_pending_forwards(forward_buffer, user_id)
+    await _clear_forward_prompt_markup(message.bot, prompt_ref)
+
+    user_context = build_user_context(
+        from_user,
+        getattr(message, "chat", None),
+        input_mode="text",
+        reply_to_text=extract_reply_text(message),
+    )
+    filename = doc.file_name or "document.txt"
+    buffer = io.BytesIO()
+    try:
+        await message.bot.download(doc, destination=buffer)
+        if is_image_document(doc.mime_type, filename):
+            reply = await assistant_service.handle_image(
+                image_bytes=buffer.getvalue(),
+                mime_type=guess_image_mime(doc.mime_type, filename),
+                caption=message.caption,
+                user_id=user_id,
+                user_context=user_context,
+                extra_context=extra_context,
+            )
+        else:
+            reply = await assistant_service.handle_document(
+                file_bytes=buffer.getvalue(),
+                filename=filename,
+                caption=message.caption,
+                user_id=user_id,
+                user_context=user_context,
+                extra_context=extra_context,
+            )
+    except ValueError as exc:
+        await message.answer(f"Неподдерживаемый формат файла: {exc}", parse_mode=None)
+        return
+    except Exception:
+        logger.exception("Failed to process document '%s'", filename)
+        await message.answer(
+            "Ошибка при чтении документа. Попробуй другой файл.",
+            parse_mode=None,
+        )
+        return
+
+    await answer_long(message, reply.text)
 
 
 @router.message(F.text & ~F.text.startswith("/"))

@@ -16,9 +16,12 @@ from app.db.database import async_session_maker, engine
 from app.db.redis_client import close_redis_client
 from app.embeddings.local import EmbeddingProviderProtocol, LocalEmbeddingService
 from app.integrations.openai_client import OpenAIClient
+from app.integrations.weather import WeatherIntegration
+from app.integrations.web import WebIntegration
 from app.middlewares import AccessMiddleware, TypingMiddleware
 from app.routers import setup_routers
 from app.services.assistant_service import AssistantService, LLMClientProtocol
+from app.services.code_runner_service import CodeRunnerService
 from app.services.forward_buffer_service import ForwardBufferService
 from app.services.memory_service import MemoryService
 from app.services.reminder_service import ReminderService
@@ -26,9 +29,11 @@ from app.services.scheduler_service import SchedulerService
 from app.services.task_service import TaskService
 from app.tools import (
     ToolRegistry,
+    register_code_tools,
     register_memory_tools,
     register_reminder_tools,
     register_task_tools,
+    register_web_tools,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,11 +56,19 @@ def create_container(
     memory_service = MemoryService(session_maker=maker, embedder=embedding_service)
     task_service = TaskService(session_maker=maker, timezone_name=cfg.timezone)
     reminder_service = ReminderService(session_maker=maker, timezone_name=cfg.timezone)
+    web_integration = WebIntegration(tavily_api_key=cfg.tavily_api_key)
+    weather_integration = WeatherIntegration(
+        default_city=cfg.default_city,
+        timezone_name=cfg.timezone,
+    )
+    code_runner = CodeRunnerService(timeout_seconds=cfg.python_sandbox_timeout)
 
     tool_registry = ToolRegistry(max_result_chars=cfg.tool_result_max_chars)
     register_memory_tools(tool_registry, memory_service)
     register_task_tools(tool_registry, task_service)
     register_reminder_tools(tool_registry, reminder_service)
+    register_web_tools(tool_registry, web_integration, weather_integration)
+    register_code_tools(tool_registry, code_runner)
 
     assistant_service = AssistantService(
         llm_client=llm_client,
@@ -66,6 +79,7 @@ def create_container(
         session_maker=maker,
         memory_service=memory_service,
         tool_registry=tool_registry,
+        vision_model=cfg.openai_vision_model,
     )
     forward_buffer = ForwardBufferService(timezone_name=cfg.timezone)
     return {
@@ -74,6 +88,9 @@ def create_container(
         "memory_service": memory_service,
         "task_service": task_service,
         "reminder_service": reminder_service,
+        "web_integration": web_integration,
+        "weather_integration": weather_integration,
+        "code_runner": code_runner,
         "tool_registry": tool_registry,
         "assistant_service": assistant_service,
         "forward_buffer": forward_buffer,
@@ -136,6 +153,7 @@ async def main() -> None:
         poll_seconds=settings.reminder_poll_seconds,
         morning_digest_enabled=settings.morning_digest_enabled,
         morning_digest_cron=settings.morning_digest_cron,
+        weather_integration=container["weather_integration"],
     )
 
     try:

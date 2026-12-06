@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     openai_base_url: str | None = None
     openai_model: str = "gpt-4o-mini"
     openai_whisper_model: str = "whisper-1"
+    openai_vision_model: str = ""
 
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_dim: int = 384
@@ -41,6 +42,7 @@ class Settings(BaseSettings):
     dialog_history_limit: int = 12
     dialog_history_max_chars: int = 6000
     tool_result_max_chars: int = 2800
+    python_sandbox_timeout: float = 5.0
     reminder_poll_seconds: int = 15
     morning_digest_enabled: bool = True
     morning_digest_cron: str = "0 8 * * *"

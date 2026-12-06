@@ -14,6 +14,7 @@ def test_settings_properties(test_settings: Settings) -> None:
     assert test_settings.dialog_history_limit == 12
     assert test_settings.dialog_history_max_chars == 6000
     assert test_settings.tool_result_max_chars == 2800
+    assert test_settings.python_sandbox_timeout == 5.0
     assert test_settings.reminder_poll_seconds == 15
     assert test_settings.morning_digest_enabled is True
     assert test_settings.morning_digest_cron == "0 8 * * *"
@@ -29,7 +30,11 @@ def test_dispatcher_bootstrap(test_settings: Settings) -> None:
     assert "memory_service" in dp.workflow_data
     assert "task_service" in dp.workflow_data
     assert "reminder_service" in dp.workflow_data
+    assert "web_integration" in dp.workflow_data
+    assert "weather_integration" in dp.workflow_data
+    assert "code_runner" in dp.workflow_data
     assert "tool_registry" in dp.workflow_data
+    assert len(dp["tool_registry"].openai_schemas()) == 9
     assert [r.name for r in dp.sub_routers] == [
         "common_commands",
         "callbacks",

@@ -67,8 +67,9 @@ def register_memory_tools(
     registry.register(
         name="save_memory",
         description=(
-            "Save a lasting fact, note, code snippet, preference, or project idea. "
-            "Never use it to duplicate tasks, reminders, or trivial questions."
+            "Always save personal facts, user habits, preferences, setup, projects, "
+            "code snippets, or ideas via this tool. Never store tasks, reminders, or "
+            "trivial questions."
         ),
         args_schema=SaveMemoryArgs,
         handler=_save_memory,

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import logging
 from collections.abc import Sequence
@@ -13,6 +15,7 @@ from app.repositories.chat_message_repo import ChatMessageRepository
 from app.schemas.assistant import AssistantReply, LLMCompletion, UserContext
 from app.services.memory_service import MemoryService
 from app.tools.registry import ToolContext, ToolRegistry
+from app.utils.documents import extract_document_text
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +36,7 @@ class LLMClientProtocol(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
+        model_override: str | None = None,
     ) -> LLMCompletion: ...
 
     async def transcribe_audio(
@@ -80,6 +84,7 @@ class AssistantService:
         session_maker: async_sessionmaker[AsyncSession] | None = None,
         memory_service: MemoryService | None = None,
         tool_registry: ToolRegistry | None = None,
+        vision_model: str = "",
     ) -> None:
         self._llm = llm_client
         self._timezone_name = timezone_name
@@ -91,6 +96,7 @@ class AssistantService:
         self._session_maker = session_maker
         self._memory_service = memory_service
         self._tool_registry = tool_registry
+        self._vision_model = vision_model.strip()
 
     @staticmethod
     def _resolve_timezone(timezone_name: str) -> tzinfo | None:
@@ -126,9 +132,16 @@ class AssistantService:
                 "подключён — говори прямо, не выдумывай."
             ),
             (
-                "Инструменты: если пользователь скидывает поток мыслей, разбивай "
-                "сущности по нужным тулам (save_memory, manage_tasks, set_reminder). "
-                "Даты и время для тулов передавай в ISO 8601 с учётом часового пояса."
+                "Личная память о пользователе: обязательно сохраняй через save_memory "
+                "факты о пользователе, его привычки, предпочтения, стек, железо, проекты "
+                "и планы, чтобы помнить их между сессиями. Не дублируй туда задачи, "
+                "напоминания и обычные бытовые вопросы."
+            ),
+            (
+                "Инструменты: в потоке мыслей разбивай сущности по тулам "
+                "(save_memory, manage_tasks, set_reminder). Для актуальных данных "
+                "используй web_search, fetch_url, get_weather, для точных расчётов — "
+                "run_python. Даты для тулов передавай в ISO 8601."
             ),
             (
                 f"Сейчас ({self._timezone_name}): "
@@ -241,10 +254,14 @@ class AssistantService:
         history_repo: ChatHistoryProtocol | None = None,
         user_context: UserContext | None = None,
         extra_context: str | None = None,
+        image_bytes: bytes | None = None,
+        image_mime: str = "image/jpeg",
     ) -> AssistantReply:
         cleaned = user_text.strip()
-        if not cleaned:
-            return AssistantReply(text="Пришли текстовый запрос или голосовое.")
+        if not cleaned and image_bytes is None:
+            return AssistantReply(
+                text="Пришли текстовый запрос, файл, фото или голосовое."
+            )
 
         effective_user_id = (
             user_id
@@ -272,6 +289,22 @@ class AssistantService:
         context_blocks.append(cleaned)
         llm_user_content = "\n\n".join(context_blocks)
 
+        user_message_content: Any = llm_user_content
+        saved_user_content = llm_user_content
+        model_override: str | None = None
+        if image_bytes is not None:
+            b64_image = base64.b64encode(image_bytes).decode("ascii")
+            user_message_content = [
+                {"type": "text", "text": llm_user_content},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{image_mime};base64,{b64_image}"},
+                },
+            ]
+            saved_user_content = f"[Изображение] {llm_user_content}"
+            if self._vision_model:
+                model_override = self._vision_model
+
         system_prompt = self._build_system_prompt(
             user_context=user_context,
             loaded_history_count=len(history_messages),
@@ -280,7 +313,7 @@ class AssistantService:
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
             *history_messages,
-            {"role": "user", "content": llm_user_content},
+            {"role": "user", "content": user_message_content},
         ]
 
         tool_schemas = (
@@ -294,6 +327,7 @@ class AssistantService:
             completion = await self._llm.chat_completion(
                 messages=messages,
                 tools=tool_schemas,
+                model_override=model_override,
             )
             if not completion.tool_calls:
                 reply_text = (completion.content or "").strip()
@@ -305,7 +339,7 @@ class AssistantService:
 
                 await self._save_turn(
                     effective_user_id,
-                    llm_user_content,
+                    saved_user_content,
                     reply_text,
                     history_repo,
                 )
@@ -388,6 +422,66 @@ class AssistantService:
             extra_context=extra_context,
         )
         return reply.model_copy(update={"transcribed_text": transcribed})
+
+    async def handle_image(
+        self,
+        image_bytes: bytes,
+        mime_type: str = "image/jpeg",
+        caption: str | None = None,
+        *,
+        user_id: int | None = None,
+        user_context: UserContext | None = None,
+        extra_context: str | None = None,
+    ) -> AssistantReply:
+        prompt = (caption or "").strip() or (
+            "Что на этом изображении или скриншоте? Если там текст, код или "
+            "ошибка — прочитай и разбери по делу."
+        )
+        return await self.generate_reply(
+            prompt,
+            user_id=user_id,
+            user_context=user_context,
+            extra_context=extra_context,
+            image_bytes=image_bytes,
+            image_mime=mime_type,
+        )
+
+    async def handle_document(
+        self,
+        file_bytes: bytes,
+        filename: str,
+        caption: str | None = None,
+        *,
+        user_id: int | None = None,
+        user_context: UserContext | None = None,
+        extra_context: str | None = None,
+    ) -> AssistantReply:
+        extracted = await asyncio.to_thread(
+            extract_document_text,
+            file_bytes,
+            filename,
+        )
+        if not extracted:
+            return AssistantReply(
+                text=(
+                    "Не удалось извлечь текст из файла. Если это скан или картинка — "
+                    "отправь как изображение."
+                )
+            )
+
+        doc_block = f"[Документ: {filename}]\n{extracted}"
+        combined_extra = (
+            f"{extra_context}\n\n{doc_block}" if extra_context else doc_block
+        )
+        prompt = (caption or "").strip() or (
+            f"Проанализируй содержимое файла {filename} и выдели главное."
+        )
+        return await self.generate_reply(
+            prompt,
+            user_id=user_id,
+            user_context=user_context,
+            extra_context=combined_extra,
+        )
 
     async def clear_history(
         self,
