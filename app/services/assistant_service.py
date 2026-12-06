@@ -249,14 +249,15 @@ class AssistantService:
             ),
             (
                 'Задачи и прочее: поручения без времени → manage_tasks(action="add"), '
-                "со временем/cron (ISO 8601) → set_reminder; при выводе списка задач "
-                "или напоминаний указывай их #id. Не угадывай погоду (get_weather), "
-                "свежие факты (web_search), URL (fetch_url), математику/даты (run_python). "
+                "через N минут/часов → set_reminder(delay_minutes=...), точное "
+                "время/cron → set_reminder(run_at / repeat_cron); в списке задач и "
+                "напоминаний пиши #id. Не угадывай погоду (get_weather), свежие факты "
+                "(web_search), URL (fetch_url), математику/даты (run_python). "
                 "Вызывай СТРОГО точные имена из tools."
             ),
             (
                 f"Сейчас ({self._timezone_name}): "
-                f"{now.strftime('%Y-%m-%d %H:%M')} ({weekday})."
+                f"{now.strftime('%Y-%m-%d %H:%M:%S')} ({weekday})."
             ),
             f"Город: {self._default_city}.",
         ]

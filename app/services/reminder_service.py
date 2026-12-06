@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import datetime, timedelta, tzinfo
 
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.reminder import Reminder
 from app.repositories.reminder_repo import ReminderRepository
+from app.utils.time import resolve_timezone, to_local_datetime
 
 
 class ReminderService:
@@ -17,19 +17,16 @@ class ReminderService:
         timezone_name: str = "Europe/Moscow",
     ) -> None:
         self._session_maker = session_maker
-        self._tz = self._resolve_timezone(timezone_name)
+        self._tz: tzinfo = resolve_timezone(timezone_name)
 
-    @staticmethod
-    def _resolve_timezone(timezone_name: str) -> tzinfo:
-        try:
-            return ZoneInfo(timezone_name)
-        except ZoneInfoNotFoundError:
-            return UTC
+    def to_local(self, dt: datetime) -> datetime:
+        return to_local_datetime(dt, self._tz)
 
     def parse_schedule(
         self,
         run_at: str | None,
         repeat_cron: str | None,
+        delay_minutes: float | None = None,
     ) -> tuple[datetime, str | None]:
         clean_cron = (
             repeat_cron.strip() if repeat_cron and repeat_cron.strip() else None
@@ -37,6 +34,14 @@ class ReminderService:
         trigger: CronTrigger | None = None
         if clean_cron is not None:
             trigger = CronTrigger.from_crontab(clean_cron, timezone=self._tz)
+
+        if delay_minutes is not None:
+            if delay_minutes <= 0:
+                raise ValueError("delay_minutes must be greater than 0")
+            return (
+                datetime.now(self._tz) + timedelta(minutes=delay_minutes),
+                clean_cron,
+            )
 
         if run_at and run_at.strip():
             dt = datetime.fromisoformat(run_at.strip())
@@ -51,7 +56,9 @@ class ReminderService:
                 raise ValueError("Cron expression has no upcoming run time")
             return next_fire, clean_cron
 
-        raise ValueError("Either run_at ISO datetime or repeat_cron is required")
+        raise ValueError(
+            "Either delay_minutes, run_at ISO datetime, or repeat_cron is required"
+        )
 
     async def create_reminder(
         self,
@@ -59,11 +66,14 @@ class ReminderService:
         text: str,
         run_at: str | None = None,
         repeat_cron: str | None = None,
+        delay_minutes: float | None = None,
     ) -> Reminder:
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("Reminder text cannot be empty")
-        scheduled_at, validated_cron = self.parse_schedule(run_at, repeat_cron)
+        scheduled_at, validated_cron = self.parse_schedule(
+            run_at, repeat_cron, delay_minutes
+        )
 
         async with self._session_maker() as session:
             repo = ReminderRepository(session)

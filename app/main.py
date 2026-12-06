@@ -9,6 +9,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import BotCommand
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -162,6 +163,14 @@ async def main() -> None:
     try:
         logger.info("Starting Kortex Telegram bot...")
         await bot.delete_webhook(drop_pending_updates=True)
+        await bot.set_my_commands(
+            [
+                BotCommand(command="reminders", description="Активные напоминания"),
+                BotCommand(command="tasks", description="Открытые задачи"),
+                BotCommand(command="clear", description="Очистить контекст диалога"),
+                BotCommand(command="help", description="Что умеет бот"),
+            ]
+        )
         scheduler.start()
         await dp.start_polling(bot)
     finally:

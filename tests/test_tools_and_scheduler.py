@@ -393,3 +393,49 @@ async def test_scheduler_due_oneoff_cron_and_morning_digest(
     digest_text = bot.send_message.await_args.kwargs["text"]
     assert "Утренний брифинг" in digest_text
     assert "Доделать RAG" in digest_text
+
+
+async def test_reminder_delay_minutes_and_local_command_formatting(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    reminder_svc = ReminderService(stage3_session_maker, timezone_name="Europe/Moscow")
+    registry = ToolRegistry()
+    register_reminder_tools(registry, reminder_svc)
+
+    before = datetime.now(UTC)
+    created_raw = await registry.execute(
+        "set_reminder",
+        json.dumps({"text": "Вытащить пельмени", "delay_minutes": 5}),
+        ToolContext(user_id=101),
+    )
+    created = json.loads(created_raw)
+    assert created["status"] == "scheduled"
+    assert "+03:00" in created["run_at"]
+    scheduled_dt = datetime.fromisoformat(created["run_at"])
+    delta_sec = (scheduled_dt.astimezone(UTC) - before).total_seconds()
+    assert 295 <= delta_sec <= 310
+
+    await reminder_svc.create_reminder(
+        101,
+        "Точный звонок",
+        run_at="2026-12-06T17:00:45+00:00",
+    )
+    await task_svc.add_task(
+        101,
+        "Сдать отчёт",
+        deadline="2026-12-06T18:30:00+00:00",
+    )
+
+    msg = MagicMock(spec=types.Message)
+    msg.from_user = SimpleNamespace(id=101)
+    msg.answer = AsyncMock()
+
+    await reminders_command(msg, reminder_svc)
+    reminders_text = msg.answer.await_args.args[0]
+    assert "06.12 20:00:45" in reminders_text
+
+    msg.answer.reset_mock()
+    await tasks_command(msg, task_svc)
+    tasks_text = msg.answer.await_args.args[0]
+    assert "06.12 21:30" in tasks_text

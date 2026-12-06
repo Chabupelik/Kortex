@@ -10,6 +10,9 @@ from app.tools.registry import ToolContext, ToolRegistry
 
 class SetReminderArgs(BaseModel):
     text: str = Field(description="Reminder text")
+    delay_minutes: float | None = Field(
+        default=None, gt=0, description="Relative delay in minutes from now"
+    )
     run_at: str | None = Field(default=None, description="Local ISO datetime")
     repeat_cron: str | None = Field(default=None, description="5-field cron")
 
@@ -32,11 +35,12 @@ def register_reminder_tools(
             text=args.text,
             run_at=args.run_at,
             repeat_cron=args.repeat_cron,
+            delay_minutes=args.delay_minutes,
         )
         return {
             "status": "scheduled",
             "id": reminder.id,
-            "run_at": reminder.run_at.isoformat(),
+            "run_at": reminder_service.to_local(reminder.run_at).isoformat(),
             "repeat_cron": reminder.repeat_cron,
         }
 
@@ -52,7 +56,7 @@ def register_reminder_tools(
                     {
                         "id": r.id,
                         "text": r.text,
-                        "run_at": r.run_at.isoformat(),
+                        "run_at": reminder_service.to_local(r.run_at).isoformat(),
                         "repeat_cron": r.repeat_cron,
                     }
                     for r in items

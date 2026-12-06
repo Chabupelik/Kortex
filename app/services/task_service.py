@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import datetime, tzinfo
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.task import Task
 from app.repositories.task_repo import TaskRepository
+from app.utils.time import resolve_timezone, to_local_datetime
 
 
 class TaskService:
@@ -16,14 +16,10 @@ class TaskService:
         timezone_name: str = "Europe/Moscow",
     ) -> None:
         self._session_maker = session_maker
-        self._tz = self._resolve_timezone(timezone_name)
+        self._tz: tzinfo = resolve_timezone(timezone_name)
 
-    @staticmethod
-    def _resolve_timezone(timezone_name: str) -> tzinfo:
-        try:
-            return ZoneInfo(timezone_name)
-        except ZoneInfoNotFoundError:
-            return UTC
+    def to_local(self, dt: datetime) -> datetime:
+        return to_local_datetime(dt, self._tz)
 
     def parse_deadline(self, raw: str | None) -> datetime | None:
         if not raw or not raw.strip():

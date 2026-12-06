@@ -56,9 +56,10 @@ async def tasks_command(
     lines = ["<b>Актуальные задачи:</b>"]
     for task in tasks:
         proj = f"[{html.escape(task.project)}] " if task.project else ""
-        deadline = (
-            f" (до {task.deadline.strftime('%d.%m %H:%M')})" if task.deadline else ""
-        )
+        deadline = ""
+        if task.deadline:
+            local_deadline = task_service.to_local(task.deadline)
+            deadline = f" (до {local_deadline.strftime('%d.%m %H:%M')})"
         lines.append(
             f"• <code>#{task.id}</code> {proj}{html.escape(task.title)}{deadline}"
         )
@@ -81,7 +82,9 @@ async def reminders_command(
 
     lines = ["<b>Активные напоминания:</b>"]
     for rem in reminders:
-        when = rem.run_at.strftime("%d.%m %H:%M")
+        local_when = reminder_service.to_local(rem.run_at)
+        fmt = "%d.%m %H:%M:%S" if local_when.second else "%d.%m %H:%M"
+        when = local_when.strftime(fmt)
         cron = (
             f" (cron: <code>{html.escape(rem.repeat_cron)}</code>)"
             if rem.repeat_cron
