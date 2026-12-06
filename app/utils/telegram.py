@@ -170,6 +170,36 @@ def _build_media_group(
     return media
 
 
+async def answer_photo_file(
+    message: types.Message,
+    filename: str,
+    photo_bytes: bytes,
+    caption: str | None = None,
+) -> None:
+    clean_caption = caption[:1024] if caption else None
+    await message.answer_photo(
+        photo=BufferedInputFile(photo_bytes, filename=filename),
+        caption=clean_caption,
+        parse_mode=ParseMode.HTML if clean_caption else None,
+    )
+
+
+async def send_bot_photo_file(
+    bot: Bot,
+    chat_id: int,
+    filename: str,
+    photo_bytes: bytes,
+    caption: str | None = None,
+) -> None:
+    clean_caption = caption[:1024] if caption else None
+    await bot.send_photo(
+        chat_id=chat_id,
+        photo=BufferedInputFile(photo_bytes, filename=filename),
+        caption=clean_caption,
+        parse_mode=ParseMode.HTML if clean_caption else None,
+    )
+
+
 async def answer_media_album(
     message: types.Message,
     pages: list[tuple[str, bytes]],

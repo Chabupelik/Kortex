@@ -63,6 +63,41 @@ def _clean_text(text: str) -> str:
 
 
 @dataclass(slots=True)
+class HourlySlotData:
+    time: str
+    temp_c: str
+    condition: str
+    is_precip: bool = False
+
+
+@dataclass(slots=True)
+class OverviewWeatherData:
+    city: str
+    temp_c: str
+    feels_like_c: str
+    condition: str
+    wind_ms: str
+    wind_gusts_ms: str = ""
+    humidity_pct: str = ""
+    day_range_c: str = ""
+    day_condition: str = ""
+    precip_summary: str = ""
+    has_precip: bool = False
+    hourly_slots: list[HourlySlotData] = field(default_factory=list)
+    outfit_tag: str = ""
+    outfit_advice: str = ""
+
+
+@dataclass(slots=True)
+class OverviewCardData:
+    now: datetime
+    city_name: str
+    weather: OverviewWeatherData | None = None
+    reminders: list[str] = field(default_factory=list)
+    tasks: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class NewsCardItem:
     title: str
     date: str
@@ -84,12 +119,14 @@ class NewspaperIssueData:
 class _Fonts:
     masthead: ImageFont.FreeTypeFont
     section_head: ImageFont.FreeTypeFont
+    temp_hero: ImageFont.FreeTypeFont
     lead_title: ImageFont.FreeTypeFont
     card_title: ImageFont.FreeTypeFont
     body: ImageFont.FreeTypeFont
     body_small: ImageFont.FreeTypeFont
     badge_bold: ImageFont.FreeTypeFont
     meta: ImageFont.FreeTypeFont
+    hourly_cond: ImageFont.FreeTypeFont
 
 
 def _load_ttf(
@@ -119,12 +156,14 @@ def _load_fonts() -> _Fonts:
     return _Fonts(
         masthead=_load_ttf(serif, 46),
         section_head=_load_ttf(serif, 34),
+        temp_hero=_load_ttf(bold, 58),
         lead_title=_load_ttf(bold, 28),
         card_title=_load_ttf(bold, 24),
         body=_load_ttf(reg, 21),
         body_small=_load_ttf(reg, 19),
         badge_bold=_load_ttf(bold, 16),
         meta=_load_ttf(semi, 16),
+        hourly_cond=_load_ttf(reg, 15),
     )
 
 
@@ -292,7 +331,535 @@ def _decode_rounded_photo(
 
 
 class NewspaperRenderer:
-    """Renders modern multi-page digital newspaper cards via Pillow."""
+    """Renders Morning Dashboard and multi-page digital newspaper cards via Pillow."""
+
+    async def render_overview(
+        self,
+        data: OverviewCardData,
+    ) -> tuple[str, bytes]:
+        return await asyncio.to_thread(self.render_overview_sync, data)
+
+    def render_overview_sync(
+        self,
+        data: OverviewCardData,
+    ) -> tuple[str, bytes]:
+        fonts = _load_fonts()
+        dummy = Image.new("RGB", (_WIDTH, 4000), _BG_PAPER)
+        total_height = self._paint_overview(
+            canvas=dummy,
+            data=data,
+            fonts=fonts,
+        )
+        canvas = Image.new("RGB", (_WIDTH, total_height), _BG_PAPER)
+        self._paint_overview(
+            canvas=canvas,
+            data=data,
+            fonts=fonts,
+        )
+        buf = io.BytesIO()
+        canvas.save(buf, format="PNG", optimize=True)
+        return "kortex_0_briefing.png", buf.getvalue()
+
+    def _paint_cover_masthead(
+        self,
+        draw: ImageDraw.ImageDraw,
+        fonts: _Fonts,
+        now: datetime,
+    ) -> int:
+        y = 34
+        date_upper = (
+            f"{_WEEKDAYS_UPPER_RU[now.weekday()]} · "
+            f"{now.day:02d} {_MONTHS_GEN_RU[now.month]} {now.year}"
+        )
+        draw.line((_PAD, y, _WIDTH - _PAD, y), fill=_INK, width=3)
+        y += 14
+        draw.text((_PAD, y), "KORTEX DAILY", font=fonts.masthead, fill=_INK)
+        _draw_pill(
+            draw,
+            (
+                _WIDTH - _PAD - _text_width(draw, date_upper, fonts.badge_bold) - 24,
+                y + 8,
+            ),
+            date_upper,
+            fonts.badge_bold,
+            _INK,
+            (255, 255, 255),
+        )
+        y += _line_height(fonts.masthead, extra=12)
+        draw.line((_PAD, y, _WIDTH - _PAD, y), fill=_INK, width=2)
+        draw.line((_PAD, y + 5, _WIDTH - _PAD, y + 5), fill=_BORDER, width=1)
+        return y + 22
+
+    def _paint_overview(
+        self,
+        *,
+        canvas: Image.Image,
+        data: OverviewCardData,
+        fonts: _Fonts,
+    ) -> int:
+        draw = ImageDraw.Draw(canvas)
+        y = self._paint_cover_masthead(draw, fonts, data.now)
+
+        # Section banner
+        accent = (29, 78, 216)
+        draw.rounded_rectangle((_PAD, y + 4, _PAD + 8, y + 42), radius=4, fill=accent)
+        draw.text(
+            (_PAD + 22, y), "УТРЕННИЙ БРИФИНГ", font=fonts.section_head, fill=_INK
+        )
+        sub_label = _clean_text(data.city_name).upper() or "СВОДКА ДНЯ"
+        sub_w = _text_width(draw, sub_label, fonts.badge_bold)
+        _draw_pill(
+            draw,
+            (_WIDTH - _PAD - sub_w - 24, y + 6),
+            sub_label,
+            fonts.badge_bold,
+            (238, 242, 246),
+            accent,
+            border=(215, 222, 232),
+        )
+        y += _line_height(fonts.section_head, extra=14)
+
+        y = self._paint_overview_weather_card(draw, data, fonts, y)
+        y += 16
+
+        if data.weather and _clean_text(data.weather.outfit_advice):
+            y = self._paint_outfit_card(draw, data.weather, fonts, y)
+            y += 16
+
+        y = self._paint_overview_plans_row(draw, data, fonts, y)
+        y += 18
+
+        footer_left = "KORTEX DAILY"
+        footer_right = "ПОГОДА · ГАРДЕРОБ · ПЛАНЫ"
+        draw.text((_PAD, y + 4), footer_left, font=fonts.meta, fill=_MUTED)
+        rw = _text_width(draw, footer_right, fonts.meta)
+        draw.text(
+            (_WIDTH - _PAD - rw, y + 4), footer_right, font=fonts.meta, fill=_MUTED
+        )
+        return y + 46
+
+    def _paint_overview_weather_card(
+        self,
+        draw: ImageDraw.ImageDraw,
+        data: OverviewCardData,
+        fonts: _Fonts,
+        y: int,
+    ) -> int:
+        cpad = 26
+        inner_w = _INNER_W - cpad * 2
+        w = data.weather
+
+        if w is None:
+            card_h = cpad * 2 + 64
+            draw.rounded_rectangle(
+                (_PAD, y, _WIDTH - _PAD, y + card_h),
+                radius=20,
+                fill=(240, 246, 255),
+                outline=(191, 219, 254),
+                width=1,
+            )
+            draw.text(
+                (_PAD + cpad, y + cpad),
+                "ПОГОДА",
+                font=fonts.badge_bold,
+                fill=(30, 64, 175),
+            )
+            draw.text(
+                (_PAD + cpad, y + cpad + 30),
+                "Данные прогноза временно недоступны.",
+                font=fonts.body,
+                fill=_MUTED,
+            )
+            return y + card_h
+
+        city_label = _clean_text(w.city or data.city_name).upper() or "ГОРОД"
+        cond_pill = _clean_text(w.condition).upper() or "ПРОГНОЗ"
+        temp_text = _clean_text(w.temp_c)
+        if not temp_text:
+            note_lines = _wrap_text(
+                draw,
+                _clean_text(w.condition) or "Данные прогноза обновлены.",
+                fonts.body,
+                inner_w,
+                max_lines=3,
+            )
+            card_h = cpad * 2 + 40 + len(note_lines) * _line_height(fonts.body, 7)
+            draw.rounded_rectangle(
+                (_PAD, y, _WIDTH - _PAD, y + card_h),
+                radius=20,
+                fill=(240, 246, 255),
+                outline=(191, 219, 254),
+                width=1,
+            )
+            draw.text(
+                (_PAD + cpad, y + cpad),
+                f"ПОГОДА · {city_label}",
+                font=fonts.badge_bold,
+                fill=(30, 64, 175),
+            )
+            _draw_wrapped(
+                draw,
+                (_PAD + cpad, y + cpad + 38),
+                note_lines,
+                fonts.body,
+                _INK,
+                line_gap=7,
+            )
+            return y + card_h
+
+        if not temp_text.endswith("°C"):
+            temp_text = f"{temp_text}°C"
+
+        feels_clean = _clean_text(w.feels_like_c)
+        if feels_clean and not feels_clean.endswith("°C"):
+            feels_clean = f"{feels_clean}°C"
+        feels_line = f"Ощущается {feels_clean}" if feels_clean else ""
+
+        right_col_x_offset = 325
+        right_col_w = inner_w - right_col_x_offset
+        detail_lines: list[str] = []
+        if w.day_range_c or w.day_condition:
+            day_str = _clean_text(w.day_range_c)
+            if day_str and not day_str.endswith("°C"):
+                day_str = f"{day_str}°C"
+            dcond = _clean_text(w.day_condition)
+            d_join = ", ".join(p for p in (day_str, dcond) if p)
+            detail_lines.extend(
+                _wrap_text(
+                    draw, f"Днём: {d_join}", fonts.body, right_col_w, max_lines=2
+                )
+            )
+        wind_clean = _clean_text(w.wind_ms)
+        if wind_clean:
+            wind_str = f"Ветер: {wind_clean} м/с"
+            gust_clean = _clean_text(w.wind_gusts_ms)
+            if gust_clean:
+                wind_str += f" (порывы до {gust_clean} м/с)"
+            detail_lines.extend(
+                _wrap_text(draw, wind_str, fonts.body, right_col_w, max_lines=2)
+            )
+        hum_clean = _clean_text(w.humidity_pct)
+        if hum_clean:
+            detail_lines.append(f"Влажность: {hum_clean}%")
+
+        left_hero_h = _line_height(fonts.temp_hero, 8) + (
+            _line_height(fonts.body_small, 4) if feels_line else 0
+        )
+        right_hero_h = len(detail_lines) * _line_height(fonts.body, 7)
+        hero_row_h = max(left_hero_h, right_hero_h, 88)
+
+        # Precipitation strip geometry
+        precip_text = _clean_text(w.precip_summary)
+        precip_box_h = 0
+        precip_lines: list[str] = []
+        precip_badge_w = 0
+        if precip_text:
+            precip_badge_w = _text_width(draw, "ОСАДКИ", fonts.badge_bold) + 24
+            p_text_w = inner_w - 28 - precip_badge_w - 14
+            precip_lines = _wrap_text(
+                draw, precip_text, fonts.body_small, p_text_w, max_lines=2
+            )
+            p_lines_h = max(len(precip_lines), 1) * _line_height(fonts.body_small, 5)
+            precip_box_h = max(p_lines_h + 22, 48)
+
+        # Hourly slots geometry
+        slots = w.hourly_slots[:5]
+        slot_box_h = 0
+        slot_wraps: list[list[str]] = []
+        slot_w = 0
+        slot_gap = 12
+        if slots:
+            slot_w = (inner_w - slot_gap * (len(slots) - 1)) // len(slots)
+            max_cond_lines = 1
+            for s in slots:
+                wrapped = _wrap_text(
+                    draw,
+                    _clean_text(s.condition),
+                    fonts.hourly_cond,
+                    slot_w - 20,
+                    max_lines=2,
+                )
+                slot_wraps.append(wrapped)
+                max_cond_lines = max(max_cond_lines, len(wrapped))
+            slot_box_h = (
+                14
+                + _line_height(fonts.badge_bold, 6)
+                + _line_height(fonts.card_title, 6)
+                + max_cond_lines * _line_height(fonts.hourly_cond, 4)
+                + 10
+            )
+
+        card_h = (
+            cpad * 2
+            + 38  # top label + pill
+            + hero_row_h
+            + (18 + precip_box_h if precip_box_h else 0)
+            + (18 + slot_box_h if slot_box_h else 0)
+        )
+
+        # Paint Weather background
+        draw.rounded_rectangle(
+            (_PAD, y, _WIDTH - _PAD, y + card_h),
+            radius=20,
+            fill=(240, 246, 255),
+            outline=(191, 219, 254),
+            width=1,
+        )
+
+        cx = _PAD + cpad
+        cy = y + cpad
+        draw.text(
+            (cx, cy + 4),
+            f"ПОГОДА · {city_label}",
+            font=fonts.badge_bold,
+            fill=(30, 64, 175),
+        )
+        pill_bg = (29, 78, 216) if w.has_precip else (226, 232, 240)
+        pill_fg = (255, 255, 255) if w.has_precip else (30, 41, 59)
+        pill_w = _text_width(draw, cond_pill, fonts.badge_bold) + 24
+        _draw_pill(
+            draw,
+            (cx + inner_w - pill_w, cy - 2),
+            cond_pill,
+            fonts.badge_bold,
+            pill_bg,
+            pill_fg,
+        )
+        cy += 40
+
+        # Paint Hero temperature + stacked stats
+        draw.text((cx, cy - 4), temp_text, font=fonts.temp_hero, fill=_INK)
+        if feels_line:
+            draw.text(
+                (cx, cy + _line_height(fonts.temp_hero, 2)),
+                feels_line,
+                font=fonts.body_small,
+                fill=(30, 64, 175),
+            )
+        if detail_lines:
+            _draw_wrapped(
+                draw,
+                (cx + right_col_x_offset, cy + 2),
+                detail_lines,
+                fonts.body,
+                _BODY,
+                line_gap=7,
+            )
+        cy += hero_row_h
+
+        # Paint Precipitation bar
+        if precip_box_h:
+            cy += 16
+            strip_fill = (219, 234, 254) if w.has_precip else (226, 232, 240)
+            strip_border = (147, 197, 253) if w.has_precip else (203, 213, 225)
+            draw.rounded_rectangle(
+                (cx, cy, cx + inner_w, cy + precip_box_h),
+                radius=12,
+                fill=strip_fill,
+                outline=strip_border,
+                width=1,
+            )
+            badge_bg = (29, 78, 216) if w.has_precip else (71, 85, 105)
+            _draw_pill(
+                draw,
+                (cx + 14, cy + 10),
+                "ОСАДКИ",
+                fonts.badge_bold,
+                badge_bg,
+                (255, 255, 255),
+            )
+            _draw_wrapped(
+                draw,
+                (cx + 14 + precip_badge_w + 14, cy + 12),
+                precip_lines,
+                fonts.body_small,
+                _INK,
+                line_gap=5,
+            )
+            cy += precip_box_h
+
+        # Paint Hourly slots row
+        if slots:
+            cy += 18
+            for idx, slot in enumerate(slots):
+                sx = cx + idx * (slot_w + slot_gap)
+                is_p = slot.is_precip
+                s_fill = (219, 234, 254) if is_p else _CARD_BG
+                s_border = (147, 197, 253) if is_p else (203, 213, 225)
+                draw.rounded_rectangle(
+                    (sx, cy, sx + slot_w, cy + slot_box_h),
+                    radius=14,
+                    fill=s_fill,
+                    outline=s_border,
+                    width=1,
+                )
+                ty = cy + 12
+                t_col = (29, 78, 216) if is_p else _MUTED
+                draw.text(
+                    (sx + 12, ty),
+                    _clean_text(slot.time),
+                    font=fonts.badge_bold,
+                    fill=t_col,
+                )
+                ty += _line_height(fonts.badge_bold, 6)
+                s_temp = _clean_text(slot.temp_c)
+                if s_temp and not s_temp.endswith("°C"):
+                    s_temp = f"{s_temp}°C"
+                draw.text((sx + 12, ty), s_temp, font=fonts.card_title, fill=_INK)
+                ty += _line_height(fonts.card_title, 6)
+                _draw_wrapped(
+                    draw,
+                    (sx + 12, ty),
+                    slot_wraps[idx],
+                    fonts.hourly_cond,
+                    _BODY,
+                    line_gap=4,
+                )
+
+        return y + card_h
+
+    def _paint_outfit_card(
+        self,
+        draw: ImageDraw.ImageDraw,
+        weather: OverviewWeatherData,
+        fonts: _Fonts,
+        y: int,
+    ) -> int:
+        cpad = 24
+        content_w = _INNER_W - cpad * 2
+        advice = _clean_text(weather.outfit_advice)
+        lines = _wrap_text(draw, advice, fonts.body, content_w, max_lines=6)
+        card_h = cpad * 2 + 38 + len(lines) * _line_height(fonts.body, 7)
+
+        draw.rounded_rectangle(
+            (_PAD, y, _WIDTH - _PAD, y + card_h),
+            radius=18,
+            fill=_CARD_BG,
+            outline=_BORDER,
+            width=1,
+        )
+        cx = _PAD + cpad
+        cy = y + cpad
+        pw, _ = _draw_pill(
+            draw,
+            (cx, cy),
+            "ЧТО НАДЕТЬ",
+            fonts.badge_bold,
+            (55, 48, 163),
+            (255, 255, 255),
+        )
+        tag = _clean_text(weather.outfit_tag).upper()
+        if tag:
+            _draw_pill(
+                draw,
+                (cx + pw + 10, cy),
+                tag,
+                fonts.badge_bold,
+                (238, 242, 255),
+                (55, 48, 163),
+                border=(199, 210, 254),
+            )
+        cy += 42
+        _draw_wrapped(draw, (cx, cy), lines, fonts.body, _INK, line_gap=7)
+        return y + card_h
+
+    def _paint_overview_plans_row(
+        self,
+        draw: ImageDraw.ImageDraw,
+        data: OverviewCardData,
+        fonts: _Fonts,
+        y: int,
+    ) -> int:
+        gap = 18
+        col_w = (_INNER_W - gap) // 2
+        pad = 22
+        text_w = col_w - pad * 2
+
+        rem_lines: list[str] = []
+        if data.reminders:
+            for item in data.reminders:
+                rem_lines.extend(
+                    _wrap_text(
+                        draw,
+                        f"• {_clean_text(item)}",
+                        fonts.body_small,
+                        text_w,
+                        max_lines=3,
+                    )
+                )
+        else:
+            rem_lines = ["Напоминаний на сегодня нет."]
+
+        task_lines: list[str] = []
+        if data.tasks:
+            for item in data.tasks:
+                task_lines.extend(
+                    _wrap_text(
+                        draw,
+                        f"• {_clean_text(item)}",
+                        fonts.body_small,
+                        text_w,
+                        max_lines=3,
+                    )
+                )
+        else:
+            task_lines = ["Открытых задач нет."]
+
+        rem_h = pad * 2 + 40 + len(rem_lines) * _line_height(fonts.body_small, 6)
+        task_h = pad * 2 + 40 + len(task_lines) * _line_height(fonts.body_small, 6)
+        box_h = max(rem_h, task_h, 132)
+
+        boxes = (
+            (
+                _PAD,
+                "НАПОМИНАНИЯ",
+                len(data.reminders),
+                (29, 78, 216),
+                rem_lines,
+                bool(data.reminders),
+            ),
+            (
+                _PAD + col_w + gap,
+                "ЗАДАЧИ",
+                len(data.tasks),
+                (5, 150, 105),
+                task_lines,
+                bool(data.tasks),
+            ),
+        )
+        for bx, title, count, accent, lines, has_items in boxes:
+            draw.rounded_rectangle(
+                (bx, y, bx + col_w, y + box_h),
+                radius=18,
+                fill=_CARD_BG,
+                outline=_BORDER,
+                width=1,
+            )
+            by = y + pad
+            draw.text((bx + pad, by + 2), title, font=fonts.badge_bold, fill=accent)
+            cnt_txt = str(count)
+            cw = _text_width(draw, cnt_txt, fonts.badge_bold) + 20
+            _draw_pill(
+                draw,
+                (bx + col_w - pad - cw, by - 2),
+                cnt_txt,
+                fonts.badge_bold,
+                (241, 245, 249),
+                accent if has_items else _MUTED,
+                pad_x=10,
+                pad_y=4,
+            )
+            by += 40
+            _draw_wrapped(
+                draw,
+                (bx + pad, by),
+                lines,
+                fonts.body_small,
+                _INK if has_items else _MUTED,
+                line_gap=6,
+            )
+
+        return y + box_h
 
     async def render_issue(
         self,
@@ -429,36 +996,16 @@ class NewspaperRenderer:
         paint_images: bool,
     ) -> int:
         draw = ImageDraw.Draw(canvas)
-        y = 34
         now = issue.now
-        date_upper = (
-            f"{_WEEKDAYS_UPPER_RU[now.weekday()]} · "
-            f"{now.day:02d} {_MONTHS_GEN_RU[now.month]} {now.year}"
-        )
 
         if is_cover_page:
-            draw.line((_PAD, y, _WIDTH - _PAD, y), fill=_INK, width=3)
-            y += 14
-            draw.text((_PAD, y), "KORTEX DAILY", font=fonts.masthead, fill=_INK)
-            _draw_pill(
-                draw,
-                (
-                    _WIDTH
-                    - _PAD
-                    - _text_width(draw, date_upper, fonts.badge_bold)
-                    - 24,
-                    y + 8,
-                ),
-                date_upper,
-                fonts.badge_bold,
-                _INK,
-                (255, 255, 255),
-            )
-            y += _line_height(fonts.masthead, extra=12)
-            draw.line((_PAD, y, _WIDTH - _PAD, y), fill=_INK, width=2)
-            draw.line((_PAD, y + 5, _WIDTH - _PAD, y + 5), fill=_BORDER, width=1)
-            y += 22
+            y = self._paint_cover_masthead(draw, fonts, now)
         else:
+            y = 34
+            date_upper = (
+                f"{_WEEKDAYS_UPPER_RU[now.weekday()]} · "
+                f"{now.day:02d} {_MONTHS_GEN_RU[now.month]} {now.year}"
+            )
             draw.text((_PAD, y), "KORTEX DAILY", font=fonts.badge_bold, fill=_INK)
             dw = _text_width(draw, date_upper, fonts.meta)
             draw.text((_WIDTH - _PAD - dw, y), date_upper, font=fonts.meta, fill=_MUTED)

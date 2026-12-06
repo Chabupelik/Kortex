@@ -16,16 +16,19 @@ from docx import Document
 from openpyxl import Workbook
 from PIL import Image
 
-from app.integrations.weather import WeatherIntegration
+from app.integrations.weather import WeatherIntegration, build_outfit_advice
 from app.integrations.web import WebIntegration, _validate_public_url
 from app.routers.chat import handle_document_message, handle_photo_message
 from app.schemas.assistant import LLMCompletion
 from app.services.assistant_service import AssistantService
 from app.services.code_runner_service import CodeRunnerService
 from app.services.newspaper_renderer import (
+    HourlySlotData,
     NewsCardItem,
     NewspaperIssueData,
     NewspaperRenderer,
+    OverviewCardData,
+    OverviewWeatherData,
     _clean_text,
 )
 from app.utils.documents import (
@@ -415,6 +418,42 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
     assert "Днём:" in brief
     assert "Осадки:" in brief
     assert "По часам:" in brief
+    assert "Что надеть:" in brief
+
+    # Verify practical clothing tiers across frost, windy rain, and warm swings
+    frost_tag, frost_text = build_outfit_advice(
+        {
+            "current": {
+                "temp_c": -9.7,
+                "feels_like_c": -14.8,
+                "wind_ms": 3.4,
+                "wind_gusts_ms": 9.3,
+                "weather_code": 77,
+            },
+            "hourly_next_24h": [{"weather_code": 71, "wind_ms": 4.0}],
+            "daily": [{"temp_min_c": -10.0, "temp_max_c": -8.2, "weather_code": 77}],
+        }
+    )
+    assert "МОРОЗНО" in frost_tag
+    assert "пуховик" in frost_text.lower()
+    assert "если нет" not in frost_text.lower()
+
+    rain_tag, rain_text = build_outfit_advice(
+        {
+            "current": {
+                "temp_c": 4.0,
+                "feels_like_c": 1.0,
+                "wind_ms": 6.0,
+                "wind_gusts_ms": 11.0,
+                "weather_code": 63,
+            },
+            "hourly_next_24h": [{"weather_code": 63, "wind_ms": 7.0}],
+            "daily": [{"temp_min_c": 2.0, "temp_max_c": 12.0, "weather_code": 63}],
+        }
+    )
+    assert "ДОЖДЬ" in rain_tag
+    assert "капюшон" in rain_text.lower()
+    assert "слоями" in rain_text.lower()
 
     dry_brief = weather.format_brief_from_data(
         {
@@ -640,3 +679,39 @@ async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
             else:
                 # Corrupt/invalid photo must not leave empty 280px hero padding
                 assert 300 <= img.height < 520
+
+    overview_name, overview_raw = await renderer.render_overview(
+        OverviewCardData(
+            now=datetime(2026, 12, 7, 8, 0, tzinfo=UTC),
+            city_name="Москва",
+            weather=OverviewWeatherData(
+                city="Москва",
+                temp_c="-9.7",
+                feels_like_c="-14.8",
+                condition="пасмурно",
+                wind_ms="3.4",
+                wind_gusts_ms="9.3",
+                humidity_pct="94",
+                day_range_c="-10…-8.2°C",
+                day_condition="снежная крупа",
+                precip_summary="небольшой снег (с 12:00 до 18:00, вероятность до 95%, ~2.4 мм)",
+                has_precip=True,
+                hourly_slots=[
+                    HourlySlotData("09:00", "-9.6", "пасмурно", False),
+                    HourlySlotData("12:00", "-8.4", "небольшой снег", True),
+                    HourlySlotData("15:00", "-8.2", "небольшой снег", True),
+                    HourlySlotData("18:00", "-9.1", "небольшой снег", True),
+                    HourlySlotData("21:00", "-9.8", "пасмурно", False),
+                ],
+                outfit_tag="МОРОЗНО · СНЕГ",
+                outfit_advice="Зимний пуховик с капюшоном, свитер и плотные джинсы. Шапка, шарф, перчатки и зимняя обувь с нескользящей подошвой.",
+            ),
+            reminders=["09:30 — Созвон по проекту"],
+            tasks=["#1 [Kortex] Выкатить релиз 🚀"],
+        )
+    )
+    assert overview_name == "kortex_0_briefing.png"
+    with Image.open(io.BytesIO(overview_raw)) as ov_img:
+        assert ov_img.format == "PNG"
+        assert ov_img.width == 1080
+        assert 650 <= ov_img.height <= 1600

@@ -10,7 +10,13 @@ from datetime import UTC, datetime, time, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.integrations.weather import WeatherIntegration
+from app.integrations.weather import (
+    WeatherIntegration,
+    _fmt_num,
+    _is_precip_wmo,
+    build_outfit_advice,
+    build_precip_outlook,
+)
 from app.integrations.web import (
     WebIntegration,
     _normalize_title_key,
@@ -18,9 +24,12 @@ from app.integrations.web import (
 )
 from app.services.assistant_service import LLMClientProtocol
 from app.services.newspaper_renderer import (
+    HourlySlotData,
     NewsCardItem,
     NewspaperIssueData,
     NewspaperRenderer,
+    OverviewCardData,
+    OverviewWeatherData,
 )
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
@@ -31,6 +40,7 @@ logger = logging.getLogger(__name__)
 @dataclass(slots=True)
 class SharedBriefingContext:
     weather_line: str = ""
+    weather_overview: OverviewWeatherData | None = None
     city_name: str = ""
     news_sections: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     images: dict[str, bytes] = field(default_factory=dict)
@@ -39,9 +49,85 @@ class SharedBriefingContext:
 @dataclass(slots=True)
 class BriefingPackage:
     summary_html: str
-    pages: list[tuple[str, bytes]]
+    overview_page: tuple[str, bytes] | None = None
+    pages: list[tuple[str, bytes]] = field(default_factory=list)
     news_html: str = ""
     html_fallback: str = ""
+
+
+def _weather_data_to_overview(data: dict[str, Any]) -> OverviewWeatherData | None:
+    if data.get("status") != "ok":
+        return None
+    cur = data.get("current") or {}
+    daily = data.get("daily") or []
+    today = daily[0] if daily else None
+    hourly = data.get("hourly_next_24h") or []
+
+    day_range = ""
+    day_cond = ""
+    if today is not None:
+        t_min = _fmt_num(today.get("temp_min_c"))
+        t_max = _fmt_num(today.get("temp_max_c"))
+        if t_min and t_max:
+            day_range = f"{t_min}…{t_max}°C"
+        raw_dc = str(today.get("condition") or "").strip()
+        if raw_dc and raw_dc != "неизвестно":
+            day_cond = raw_dc
+
+    precip_summary, has_precip = build_precip_outlook(cur, today, hourly)
+    if _is_precip_wmo(cur.get("weather_code")):
+        has_precip = True
+
+    wind_ms = cur.get("wind_ms")
+    gusts_ms = cur.get("wind_gusts_ms")
+    gusts_str = ""
+    if (
+        isinstance(gusts_ms, int | float)
+        and isinstance(wind_ms, int | float)
+        and gusts_ms >= wind_ms + 2
+    ):
+        gusts_str = _fmt_num(gusts_ms)
+
+    slots: list[HourlySlotData] = []
+    for slot in hourly[:5]:
+        t_str = str(slot.get("time") or "").strip()
+        s_temp = _fmt_num(slot.get("temp_c"))
+        if not t_str or not s_temp:
+            continue
+        slots.append(
+            HourlySlotData(
+                time=t_str,
+                temp_c=s_temp,
+                condition=str(slot.get("condition") or "").strip(),
+                is_precip=_is_precip_wmo(slot.get("weather_code"))
+                or (slot.get("precipitation_mm") or 0) > 0
+                or (slot.get("precip_prob_pct") or 0) >= 50,
+            )
+        )
+
+    outfit_info = data.get("outfit_advice")
+    if isinstance(outfit_info, dict) and outfit_info.get("text"):
+        outfit_tag = str(outfit_info.get("tag") or "")
+        outfit_text = str(outfit_info.get("text") or "")
+    else:
+        outfit_tag, outfit_text = build_outfit_advice(data)
+
+    return OverviewWeatherData(
+        city=str(data.get("city") or ""),
+        temp_c=_fmt_num(cur.get("temp_c")),
+        feels_like_c=_fmt_num(cur.get("feels_like_c")),
+        condition=str(cur.get("condition") or ""),
+        wind_ms=_fmt_num(wind_ms),
+        wind_gusts_ms=gusts_str,
+        humidity_pct=_fmt_num(cur.get("humidity_pct")),
+        day_range_c=day_range,
+        day_condition=day_cond,
+        precip_summary=precip_summary,
+        has_precip=has_precip,
+        hourly_slots=slots,
+        outfit_tag=outfit_tag,
+        outfit_advice=outfit_text,
+    )
 
 
 def _parse_digest_json(raw_text: str) -> dict[str, list[dict[str, Any]]] | None:
@@ -352,12 +438,37 @@ class BriefingService:
     ) -> SharedBriefingContext:
         ref_now = now or self.current_local_time()
         weather_line = ""
+        weather_overview: OverviewWeatherData | None = None
         city_name = self._default_city
 
         if self._weather is not None:
             try:
-                weather_line, resolved = await self._weather.get_brief_today_with_city()
-                city_name = resolved.strip(" \t\r\n'’\"") or self._default_city
+                if isinstance(self._weather, WeatherIntegration):
+                    raw_weather = await self._weather.get_weather(days=1)
+                    if raw_weather.get("status") == "ok":
+                        weather_line = self._weather.format_brief_from_data(raw_weather)
+                        weather_overview = _weather_data_to_overview(raw_weather)
+                        city_name = (
+                            str(raw_weather.get("city") or self._default_city).strip(
+                                " \t\r\n'’\""
+                            )
+                            or self._default_city
+                        )
+                else:
+                    (
+                        weather_line,
+                        resolved,
+                    ) = await self._weather.get_brief_today_with_city()
+                    city_name = resolved.strip(" \t\r\n'’\"") or self._default_city
+                    if weather_line:
+                        plain_weather = re.sub(r"<[^>]+>", "", weather_line).strip()
+                        weather_overview = OverviewWeatherData(
+                            city=city_name,
+                            temp_c="",
+                            feels_like_c="",
+                            condition=plain_weather,
+                            wind_ms="",
+                        )
             except Exception:
                 logger.warning("Failed to fetch weather for briefing", exc_info=True)
 
@@ -382,6 +493,7 @@ class BriefingService:
 
         return SharedBriefingContext(
             weather_line=weather_line,
+            weather_overview=weather_overview,
             city_name=city_name,
             news_sections=news_sections,
             images=images,
@@ -455,7 +567,37 @@ class BriefingService:
         html_fallback = f"{summary_html}\n\n{news_html}" if news_html else summary_html
 
         has_news = any(ctx.news_sections.get(k) for k in ("world", "russia", "city"))
+        overview_page: tuple[str, bytes] | None = None
         pages: list[tuple[str, bytes]] = []
+
+        if ctx.weather_overview is not None or has_news:
+            rem_texts = [
+                f"{rem.run_at.astimezone(self._tz).strftime('%H:%M')} — {rem.text}"
+                for rem in reminders
+            ]
+            task_texts: list[str] = []
+            for t in tasks:
+                proj = f"[{t.project}] " if t.project else ""
+                dl = ""
+                task_dl = getattr(t, "deadline", None)
+                if task_dl is not None:
+                    dl = f" (до {task_dl.astimezone(self._tz).strftime('%d.%m %H:%M')})"
+                task_texts.append(f"#{t.id} {proj}{t.title}{dl}")
+
+            overview_data = OverviewCardData(
+                now=ref_now,
+                city_name=city_name,
+                weather=ctx.weather_overview,
+                reminders=rem_texts,
+                tasks=task_texts,
+            )
+            try:
+                overview_page = await self._renderer.render_overview(overview_data)
+            except Exception:
+                logger.exception(
+                    "Morning overview card rendering failed, falling back to HTML text"
+                )
+                overview_page = None
 
         if has_news:
             issue = NewspaperIssueData(
@@ -481,6 +623,7 @@ class BriefingService:
 
         return BriefingPackage(
             summary_html=summary_html,
+            overview_page=overview_page,
             pages=pages,
             news_html=news_html,
             html_fallback=html_fallback,

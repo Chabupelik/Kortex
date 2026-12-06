@@ -16,6 +16,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.embeddings.local import LocalEmbeddingService
+from app.integrations.weather import WeatherIntegration
 from app.models import Base
 from app.repositories.memory_repo import MemoryRepository
 from app.routers.common import (
@@ -455,12 +456,50 @@ async def test_briefing_service_includes_news_and_manual_command(
     reminder_svc = ReminderService(stage3_session_maker, timezone_name="Europe/Moscow")
     await task_svc.add_task(101, "Проверить деплой", project="Kortex")
 
-    fake_weather = MagicMock()
-    fake_weather.get_brief_today_with_city = AsyncMock(
-        return_value=("🌤 <b>Погода (Москва):</b> -3°C", "Москва")
-    )
-
     now = datetime.now(UTC)
+    real_weather = WeatherIntegration(
+        default_city="Moscow", timezone_name="Europe/Moscow"
+    )
+    real_weather.get_weather = AsyncMock(  # type: ignore[method-assign]
+        return_value={
+            "status": "ok",
+            "city": "Москва",
+            "current": {
+                "temp_c": -3.0,
+                "feels_like_c": -7.5,
+                "humidity_pct": 85,
+                "wind_ms": 4.2,
+                "wind_gusts_ms": 8.0,
+                "precipitation_mm": 0.2,
+                "weather_code": 71,
+                "condition": "небольшой снег",
+            },
+            "hourly_next_24h": [
+                {
+                    "time": "09:00",
+                    "temp_c": -3.0,
+                    "precip_prob_pct": 70,
+                    "precipitation_mm": 0.3,
+                    "wind_ms": 4.0,
+                    "weather_code": 71,
+                    "condition": "небольшой снег",
+                }
+            ],
+            "daily": [
+                {
+                    "date": now.strftime("%Y-%m-%d"),
+                    "temp_min_c": -5.0,
+                    "temp_max_c": -1.0,
+                    "precip_prob_pct": 75,
+                    "precipitation_sum_mm": 1.2,
+                    "wind_max_ms": 6.0,
+                    "weather_code": 71,
+                    "condition": "небольшой снег",
+                }
+            ],
+        }
+    )
+    fake_weather = real_weather
     fake_web = MagicMock()
     fake_web.fetch_news_digest = AsyncMock(
         return_value={
@@ -554,6 +593,7 @@ async def test_briefing_service_includes_news_and_manual_command(
     placeholder = MagicMock()
     placeholder.delete = AsyncMock()
     msg.answer = AsyncMock(return_value=placeholder)
+    msg.answer_photo = AsyncMock()
     msg.answer_media_group = AsyncMock()
 
     await briefing_command(msg, briefing)
@@ -561,11 +601,14 @@ async def test_briefing_service_includes_news_and_manual_command(
     fake_web.fetch_news_digest.assert_awaited_once_with("Москва", enrich=True)
     fake_web.download_images.assert_awaited_once()
     placeholder.delete.assert_awaited_once()
-    assert msg.answer.await_count == 2
-    sent_summary = msg.answer.await_args_list[1].args[0]
-    assert "Погода (Москва)" in sent_summary
-    assert "Проверить деплой" in sent_summary
-    assert "Свежие новости" not in sent_summary
+    # 1) Only status placeholder goes to msg.answer; real summary arrives as photo
+    msg.answer.assert_awaited_once()
+    msg.answer_photo.assert_awaited_once()
+    ov_file = msg.answer_photo.await_args.kwargs["photo"]
+    assert ov_file.filename == "kortex_0_briefing.png"
+    with Image.open(io.BytesIO(ov_file.data)) as ov_img:
+        assert ov_img.width == 1080
+        assert ov_img.height >= 650
 
     msg.answer_media_group.assert_awaited_once()
     media_list = msg.answer_media_group.await_args.kwargs["media"]
@@ -577,8 +620,11 @@ async def test_briefing_service_includes_news_and_manual_command(
         assert rendered_page.height >= 550
 
     pkg = await briefing.build_briefing_package_for_user(101)
+    assert pkg.overview_page is not None
+    assert pkg.overview_page[0] == "kortex_0_briefing.png"
     assert len(pkg.pages) == 3
     assert "Погода (Москва)" in pkg.summary_html
+    assert "Что надеть:" in pkg.summary_html
     assert "Проверить деплой" in pkg.summary_html
     assert "Утренний брифинг" in pkg.html_fallback
     assert "Погода (Москва)" in pkg.html_fallback

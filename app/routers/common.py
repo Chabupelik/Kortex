@@ -12,7 +12,11 @@ from app.services.briefing_service import BriefingService
 from app.services.forward_buffer_service import ForwardBufferService
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
-from app.utils.telegram import answer_html_long, answer_media_album
+from app.utils.telegram import (
+    answer_html_long,
+    answer_media_album,
+    answer_photo_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,19 +133,31 @@ async def briefing_command(
     with contextlib.suppress(Exception):
         await status_msg.delete()
 
-    if pkg.pages:
-        await answer_html_long(message, pkg.summary_html)
-        try:
-            await answer_media_album(message, pkg.pages)
-            return
-        except Exception:
-            logger.warning(
-                "Failed to send briefing album, falling back to HTML text",
-                exc_info=True,
-            )
-            if pkg.news_html:
-                await answer_html_long(message, pkg.news_html)
-            return
+    if pkg.overview_page is not None or pkg.pages:
+        if pkg.overview_page is not None:
+            try:
+                await answer_photo_file(message, *pkg.overview_page)
+            except Exception:
+                logger.warning(
+                    "Failed to send briefing overview photo, falling back to HTML text",
+                    exc_info=True,
+                )
+                await answer_html_long(message, pkg.summary_html)
+        else:
+            await answer_html_long(message, pkg.summary_html)
+
+        if pkg.pages:
+            try:
+                await answer_media_album(message, pkg.pages)
+                return
+            except Exception:
+                logger.warning(
+                    "Failed to send briefing album, falling back to HTML text",
+                    exc_info=True,
+                )
+        if pkg.news_html:
+            await answer_html_long(message, pkg.news_html)
+        return
 
     await answer_html_long(message, pkg.html_fallback)
 
