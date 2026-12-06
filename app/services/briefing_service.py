@@ -21,7 +21,6 @@ from app.services.newspaper_renderer import (
     NewsCardItem,
     NewspaperIssueData,
     NewspaperRenderer,
-    WeatherSummaryData,
 )
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
@@ -32,7 +31,6 @@ logger = logging.getLogger(__name__)
 @dataclass(slots=True)
 class SharedBriefingContext:
     weather_line: str = ""
-    weather_data: WeatherSummaryData | None = None
     city_name: str = ""
     news_sections: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     images: dict[str, bytes] = field(default_factory=dict)
@@ -40,9 +38,10 @@ class SharedBriefingContext:
 
 @dataclass(slots=True)
 class BriefingPackage:
+    summary_html: str
     pages: list[tuple[str, bytes]]
-    html_fallback: str
-    caption: str | None = None
+    news_html: str = ""
+    html_fallback: str = ""
 
 
 def _parse_digest_json(raw_text: str) -> dict[str, list[dict[str, Any]]] | None:
@@ -66,33 +65,6 @@ def _parse_digest_json(raw_text: str) -> dict[str, list[dict[str, Any]]] | None:
             continue
         parsed[key] = [item for item in raw_list if isinstance(item, dict)]
     return parsed
-
-
-def _weather_to_summary(data: dict[str, Any]) -> WeatherSummaryData | None:
-    if data.get("status") != "ok":
-        return None
-    cur = data.get("current") or {}
-    daily = data.get("daily") or []
-    day_range = ""
-    precip = ""
-    if daily:
-        today = daily[0]
-        t_min = today.get("temp_min_c")
-        t_max = today.get("temp_max_c")
-        if t_min is not None and t_max is not None:
-            day_range = f"{t_min}…{t_max}"
-        if today.get("precip_prob_pct") is not None:
-            precip = str(today["precip_prob_pct"])
-
-    return WeatherSummaryData(
-        city=str(data.get("city") or ""),
-        temp_c=str(cur.get("temp_c", "")),
-        feels_like_c=str(cur.get("feels_like_c", "")),
-        condition=str(cur.get("condition") or ""),
-        wind_ms=str(cur.get("wind_ms", "")),
-        day_range_c=day_range,
-        precip_pct=precip,
-    )
 
 
 class BriefingService:
@@ -296,15 +268,13 @@ class BriefingService:
 
         return normalized
 
-    def _render_html_fallback(
+    def _render_summary_html(
         self,
         *,
         now: datetime,
-        city_name: str,
         weather_line: str,
         reminders: list[Any],
         tasks: list[Any],
-        news_sections: dict[str, list[dict[str, Any]]],
     ) -> str:
         sections = [f"☀️ <b>Утренний брифинг ({now.strftime('%d.%m.%Y')})</b>"]
         if weather_line:
@@ -325,43 +295,56 @@ class BriefingService:
             task_lines = ["<b>📌 Актуальные задачи:</b>"]
             for task in tasks:
                 proj = f"[{html.escape(task.project)}] " if task.project else ""
-                task_lines.append(f"• {proj}{html.escape(task.title)}")
+                deadline = ""
+                task_dl = getattr(task, "deadline", None)
+                if task_dl is not None:
+                    deadline = f" <i>(до {task_dl.astimezone(self._tz).strftime('%d.%m %H:%M')})</i>"
+                task_lines.append(
+                    f"• <code>#{task.id}</code> {proj}{html.escape(task.title)}{deadline}"
+                )
             sections.append("\n".join(task_lines))
         else:
             sections.append("📌 Открытых задач нет.")
 
-        if any(news_sections.get(k) for k in ("world", "russia", "city")):
-            meta_sections = (
-                ("world", "🌍 В мире"),
-                ("russia", "🇷🇺 В России"),
-                ("city", f"📍 {city_name}"),
-            )
-            news_blocks: list[str] = []
-            for key, heading in meta_sections:
-                items = news_sections.get(key) or []
-                parts = [f"<b>{html.escape(heading)}</b>"]
-                if not items:
-                    parts.append("Заметных свежих новостей за сутки не нашлось.")
-                else:
-                    for idx, it in enumerate(items, start=1):
-                        title = html.escape(str(it.get("title") or ""))
-                        date_s = str(it.get("date") or "").strip()
-                        source = html.escape(str(it.get("source") or ""))
-                        summary = html.escape(str(it.get("summary") or ""))
-                        date_tag = f" <i>[{html.escape(date_s)}]</i>" if date_s else ""
-                        src_tag = f" — {source}" if source else ""
-                        line = f"<b>{idx}. {title}</b>{date_tag}{src_tag}"
-                        if summary:
-                            line = f"{line}\n{summary}"
-                        parts.append(line)
-                news_blocks.append("\n\n".join(parts))
-
-            sections.append(
-                "━━━━━━━━━━━━━━━\n📰 <b>Свежие новости</b>\n\n"
-                + "\n\n".join(news_blocks)
-            )
-
         return "\n\n".join(sections)
+
+    def _render_news_html(
+        self,
+        *,
+        city_name: str,
+        news_sections: dict[str, list[dict[str, Any]]],
+    ) -> str:
+        if not any(news_sections.get(k) for k in ("world", "russia", "city")):
+            return ""
+
+        meta_sections = (
+            ("world", "🌍 В мире"),
+            ("russia", "🇷🇺 В России"),
+            ("city", f"📍 {city_name}"),
+        )
+        news_blocks: list[str] = []
+        for key, heading in meta_sections:
+            items = news_sections.get(key) or []
+            parts = [f"<b>{html.escape(heading)}</b>"]
+            if not items:
+                parts.append("Заметных свежих новостей за сутки не нашлось.")
+            else:
+                for idx, it in enumerate(items, start=1):
+                    title = html.escape(str(it.get("title") or ""))
+                    date_s = str(it.get("date") or "").strip()
+                    source = html.escape(str(it.get("source") or ""))
+                    summary = html.escape(str(it.get("summary") or ""))
+                    date_tag = f" <i>[{html.escape(date_s)}]</i>" if date_s else ""
+                    src_tag = f" — {source}" if source else ""
+                    line = f"<b>{idx}. {title}</b>{date_tag}{src_tag}"
+                    if summary:
+                        line = f"{line}\n{summary}"
+                    parts.append(line)
+            news_blocks.append("\n\n".join(parts))
+
+        return "━━━━━━━━━━━━━━━\n📰 <b>Свежие новости</b>\n\n" + "\n\n".join(
+            news_blocks
+        )
 
     async def prepare_shared_context(
         self,
@@ -369,29 +352,14 @@ class BriefingService:
     ) -> SharedBriefingContext:
         ref_now = now or self.current_local_time()
         weather_line = ""
-        weather_data: WeatherSummaryData | None = None
         city_name = self._default_city
 
         if self._weather is not None:
-            if isinstance(self._weather, WeatherIntegration):
-                try:
-                    raw_weather = await self._weather.get_weather(days=1)
-                    if raw_weather.get("status") == "ok":
-                        weather_line = self._weather.format_brief_from_data(raw_weather)
-                        weather_data = _weather_to_summary(raw_weather)
-                        city_name = (
-                            str(raw_weather.get("city") or self._default_city).strip(
-                                " \t\r\n'’\""
-                            )
-                            or self._default_city
-                        )
-                except Exception:
-                    logger.warning(
-                        "Failed to fetch weather for briefing", exc_info=True
-                    )
-            else:
+            try:
                 weather_line, resolved = await self._weather.get_brief_today_with_city()
                 city_name = resolved.strip(" \t\r\n'’\"") or self._default_city
+            except Exception:
+                logger.warning("Failed to fetch weather for briefing", exc_info=True)
 
         news_sections: dict[str, list[dict[str, Any]]] = {}
         images: dict[str, bytes] = {}
@@ -414,7 +382,6 @@ class BriefingService:
 
         return SharedBriefingContext(
             weather_line=weather_line,
-            weather_data=weather_data,
             city_name=city_name,
             news_sections=news_sections,
             images=images,
@@ -475,33 +442,25 @@ class BriefingService:
             )
 
         city_name = ctx.city_name or self._default_city
-        html_fallback = self._render_html_fallback(
+        summary_html = self._render_summary_html(
             now=ref_now,
-            city_name=city_name,
             weather_line=ctx.weather_line,
             reminders=reminders,
             tasks=tasks,
+        )
+        news_html = self._render_news_html(
+            city_name=city_name,
             news_sections=ctx.news_sections,
         )
+        html_fallback = f"{summary_html}\n\n{news_html}" if news_html else summary_html
 
         has_news = any(ctx.news_sections.get(k) for k in ("world", "russia", "city"))
         pages: list[tuple[str, bytes]] = []
-        caption: str | None = None
 
         if has_news:
-            rem_texts = [
-                f"{rem.run_at.astimezone(self._tz).strftime('%H:%M')} — {rem.text}"
-                for rem in reminders
-            ]
-            task_texts = [
-                f"[{t.project}] {t.title}" if t.project else t.title for t in tasks
-            ]
             issue = NewspaperIssueData(
                 now=ref_now,
                 city_name=city_name,
-                weather=ctx.weather_data,
-                reminders=rem_texts,
-                tasks=task_texts,
                 world=self._to_news_cards(
                     ctx.news_sections.get("world") or [], ctx.images
                 ),
@@ -520,25 +479,11 @@ class BriefingService:
                 )
                 pages = []
 
-            total_plans = len(rem_texts) + len(task_texts)
-            if pages and total_plans > 3:
-                cap_parts: list[str] = []
-                if rem_texts:
-                    cap_parts.append(
-                        "<b>⏰ Напоминания на сегодня:</b>\n"
-                        + "\n".join(f"• {html.escape(r)}" for r in rem_texts)
-                    )
-                if task_texts:
-                    cap_parts.append(
-                        "<b>📌 Актуальные задачи:</b>\n"
-                        + "\n".join(f"• {html.escape(t)}" for t in task_texts)
-                    )
-                caption = "\n\n".join(cap_parts)[:1024]
-
         return BriefingPackage(
+            summary_html=summary_html,
             pages=pages,
+            news_html=news_html,
             html_fallback=html_fallback,
-            caption=caption,
         )
 
     async def build_digest_for_user(

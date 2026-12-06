@@ -20,8 +20,6 @@ _INNER_W = _WIDTH - _PAD * 2
 
 _BG_PAPER = (246, 243, 236)
 _CARD_BG = (255, 255, 255)
-_CARD_ALT = (239, 246, 255)
-_CARD_PLANS = (248, 250, 252)
 _BORDER = (224, 219, 210)
 _INK = (17, 24, 39)
 _BODY = (51, 65, 85)
@@ -64,26 +62,6 @@ def _clean_text(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
-def _with_unit(raw: str, unit: str) -> str:
-    cleaned = _clean_text(raw)
-    if not cleaned:
-        return ""
-    if cleaned.lower().endswith(unit.lower()):
-        return cleaned
-    return f"{cleaned}{unit}"
-
-
-@dataclass(slots=True)
-class WeatherSummaryData:
-    city: str
-    temp_c: str
-    feels_like_c: str
-    condition: str
-    wind_ms: str
-    day_range_c: str = ""
-    precip_pct: str = ""
-
-
 @dataclass(slots=True)
 class NewsCardItem:
     title: str
@@ -97,9 +75,6 @@ class NewsCardItem:
 class NewspaperIssueData:
     now: datetime
     city_name: str
-    weather: WeatherSummaryData | None = None
-    reminders: list[str] = field(default_factory=list)
-    tasks: list[str] = field(default_factory=list)
     world: list[NewsCardItem] = field(default_factory=list)
     russia: list[NewsCardItem] = field(default_factory=list)
     city: list[NewsCardItem] = field(default_factory=list)
@@ -115,7 +90,6 @@ class _Fonts:
     body_small: ImageFont.FreeTypeFont
     badge_bold: ImageFont.FreeTypeFont
     meta: ImageFont.FreeTypeFont
-    temp_big: ImageFont.FreeTypeFont
 
 
 def _load_ttf(
@@ -151,7 +125,6 @@ def _load_fonts() -> _Fonts:
         body_small=_load_ttf(reg, 19),
         badge_bold=_load_ttf(bold, 16),
         meta=_load_ttf(semi, 16),
-        temp_big=_load_ttf(bold, 38),
     )
 
 
@@ -334,16 +307,13 @@ class NewspaperRenderer:
         fonts = _load_fonts()
         pages: list[tuple[str, bytes]] = []
 
-        specs: list[
-            tuple[str, str, str, list[NewsCardItem], tuple[int, int, int], bool]
-        ] = [
+        specs: list[tuple[str, str, str, list[NewsCardItem], tuple[int, int, int]]] = [
             (
                 "kortex_1_world.png",
                 "В МИРЕ",
                 "ГЛАВНЫЕ СОБЫТИЯ",
                 issue.world,
                 (29, 78, 216),
-                True,
             ),
             (
                 "kortex_2_russia.png",
@@ -351,7 +321,6 @@ class NewspaperRenderer:
                 "ФЕДЕРАЛЬНАЯ ПОВЕСТКА",
                 issue.russia,
                 (220, 38, 38),
-                False,
             ),
             (
                 "kortex_3_city.png",
@@ -359,13 +328,12 @@ class NewspaperRenderer:
                 "МЕСТНАЯ ПОВЕСТКА",
                 issue.city,
                 (5, 150, 105),
-                False,
             ),
         ]
 
         active_specs = [s for s in specs if s[3]]
         total_pages = len(active_specs)
-        for idx, (filename, title, subtitle, items, accent, include_cover) in enumerate(
+        for idx, (filename, title, subtitle, items, accent) in enumerate(
             active_specs, start=1
         ):
             img_bytes = self._render_single_page(
@@ -375,7 +343,7 @@ class NewspaperRenderer:
                 section_subtitle=subtitle,
                 items=items,
                 accent=accent,
-                include_cover_bento=include_cover,
+                is_cover_page=(idx == 1),
                 page_num=idx,
                 total_pages=total_pages,
             )
@@ -392,7 +360,7 @@ class NewspaperRenderer:
         section_subtitle: str,
         items: list[NewsCardItem],
         accent: tuple[int, int, int],
-        include_cover_bento: bool,
+        is_cover_page: bool,
         page_num: int,
         total_pages: int,
     ) -> bytes:
@@ -419,7 +387,7 @@ class NewspaperRenderer:
             items=visible_items,
             decoded_photos=decoded_photos,
             accent=accent,
-            include_cover_bento=include_cover_bento,
+            is_cover_page=is_cover_page,
             page_num=page_num,
             total_pages=total_pages,
             paint_images=False,
@@ -434,7 +402,7 @@ class NewspaperRenderer:
             items=visible_items,
             decoded_photos=decoded_photos,
             accent=accent,
-            include_cover_bento=include_cover_bento,
+            is_cover_page=is_cover_page,
             page_num=page_num,
             total_pages=total_pages,
             paint_images=True,
@@ -455,7 +423,7 @@ class NewspaperRenderer:
         items: list[NewsCardItem],
         decoded_photos: list[Image.Image | None],
         accent: tuple[int, int, int],
-        include_cover_bento: bool,
+        is_cover_page: bool,
         page_num: int,
         total_pages: int,
         paint_images: bool,
@@ -468,11 +436,11 @@ class NewspaperRenderer:
             f"{now.day:02d} {_MONTHS_GEN_RU[now.month]} {now.year}"
         )
 
-        if include_cover_bento:
+        if is_cover_page:
             draw.line((_PAD, y, _WIDTH - _PAD, y), fill=_INK, width=3)
             y += 14
             draw.text((_PAD, y), "KORTEX DAILY", font=fonts.masthead, fill=_INK)
-            pw, _ = _draw_pill(
+            _draw_pill(
                 draw,
                 (
                     _WIDTH
@@ -486,12 +454,9 @@ class NewspaperRenderer:
                 _INK,
                 (255, 255, 255),
             )
-            _ = pw
             y += _line_height(fonts.masthead, extra=12)
             draw.line((_PAD, y, _WIDTH - _PAD, y), fill=_INK, width=2)
             draw.line((_PAD, y + 5, _WIDTH - _PAD, y + 5), fill=_BORDER, width=1)
-            y += 24
-            y = self._paint_cover_bento(draw, issue, fonts, y)
             y += 22
         else:
             draw.text((_PAD, y), "KORTEX DAILY", font=fonts.badge_bold, fill=_INK)
@@ -541,142 +506,6 @@ class NewspaperRenderer:
             (_WIDTH - _PAD - rw, y + 4), footer_right, font=fonts.meta, fill=_MUTED
         )
         return y + 48
-
-    def _paint_cover_bento(
-        self,
-        draw: ImageDraw.ImageDraw,
-        issue: NewspaperIssueData,
-        fonts: _Fonts,
-        y: int,
-    ) -> int:
-        gap = 18
-        weather_w = 576
-        plans_w = _INNER_W - weather_w - gap
-        wx = _PAD
-        px = _PAD + weather_w + gap
-        inner_pad = 20
-
-        # Weather text prep
-        w_lines: list[str] = []
-        city_label = _clean_text(issue.city_name).upper() or "ПОГОДА"
-        temp_text = "—"
-        if issue.weather is not None:
-            city_label = _clean_text(issue.weather.city).upper() or city_label
-            temp_text = _with_unit(issue.weather.temp_c, "°C") or "—"
-            feels_val = _with_unit(issue.weather.feels_like_c, "°C")
-            cond_val = _clean_text(issue.weather.condition)
-            feels_parts = [f"Ощущается {feels_val}" if feels_val else ""]
-            if cond_val:
-                feels_parts.append(cond_val)
-            feels_line = " · ".join(p for p in feels_parts if p)
-            if feels_line:
-                w_lines.extend(
-                    _wrap_text(
-                        draw,
-                        feels_line,
-                        fonts.body_small,
-                        weather_w - inner_pad * 2,
-                        max_lines=2,
-                    )
-                )
-            wind_val = _with_unit(issue.weather.wind_ms, " м/с")
-            stats_parts = [f"Ветер {wind_val}" if wind_val else ""]
-            if issue.weather.day_range_c:
-                day_val = _with_unit(issue.weather.day_range_c, "°C")
-                stats_parts.append(f"Днём {day_val}")
-            if issue.weather.precip_pct:
-                precip_val = _with_unit(issue.weather.precip_pct, "%")
-                stats_parts.append(f"Осадки {precip_val}")
-            stats_line = " · ".join(p for p in stats_parts if p)
-            if stats_line:
-                w_lines.extend(
-                    _wrap_text(
-                        draw,
-                        stats_line,
-                        fonts.body_small,
-                        weather_w - inner_pad * 2,
-                        max_lines=2,
-                    )
-                )
-        else:
-            w_lines.append("Прогноз временно недоступен")
-
-        # Plans text prep
-        p_lines: list[str] = []
-        plan_entries = [
-            *[f"• {r}" for r in issue.reminders],
-            *[f"• {t}" for t in issue.tasks],
-        ]
-        if not plan_entries:
-            p_lines = ["Напоминаний на сегодня нет", "Открытых задач нет"]
-        else:
-            shown = plan_entries[:3]
-            for entry in shown:
-                wrapped = _wrap_text(
-                    draw, entry, fonts.body_small, plans_w - inner_pad * 2, max_lines=2
-                )
-                p_lines.extend(wrapped)
-            extra = len(plan_entries) - len(shown)
-            if extra > 0:
-                p_lines.append(f"+ ещё {extra} (см. в подписи)")
-
-        weather_h = (
-            inner_pad * 2
-            + 26
-            + _line_height(fonts.temp_big, 8)
-            + len(w_lines) * _line_height(fonts.body_small, 5)
-        )
-        plans_h = inner_pad * 2 + 28 + len(p_lines) * _line_height(fonts.body_small, 5)
-        box_h = max(weather_h, plans_h, 156)
-
-        # Draw Weather card
-        draw.rounded_rectangle(
-            (wx, y, wx + weather_w, y + box_h),
-            radius=18,
-            fill=_CARD_ALT,
-            outline=(191, 219, 254),
-            width=1,
-        )
-        cy = y + inner_pad
-        draw.text(
-            (wx + inner_pad, cy),
-            f"ПОГОДА · {city_label}",
-            font=fonts.badge_bold,
-            fill=(30, 64, 175),
-        )
-        cy += 26
-        draw.text((wx + inner_pad, cy), temp_text, font=fonts.temp_big, fill=_INK)
-        cy += _line_height(fonts.temp_big, 8)
-        _draw_wrapped(
-            draw, (wx + inner_pad, cy), w_lines, fonts.body_small, _BODY, line_gap=5
-        )
-
-        # Draw Plans card
-        draw.rounded_rectangle(
-            (px, y, px + plans_w, y + box_h),
-            radius=18,
-            fill=_CARD_PLANS,
-            outline=_BORDER,
-            width=1,
-        )
-        py = y + inner_pad
-        draw.text(
-            (px + inner_pad, py),
-            "ПЛАНЫ НА СЕГОДНЯ",
-            font=fonts.badge_bold,
-            fill=(71, 85, 105),
-        )
-        py += 30
-        _draw_wrapped(
-            draw,
-            (px + inner_pad, py),
-            p_lines,
-            fonts.body_small,
-            _INK if plan_entries else _MUTED,
-            line_gap=5,
-        )
-
-        return y + box_h
 
     def _paint_news_card(
         self,

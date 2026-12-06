@@ -26,9 +26,7 @@ from app.services.newspaper_renderer import (
     NewsCardItem,
     NewspaperIssueData,
     NewspaperRenderer,
-    WeatherSummaryData,
     _clean_text,
-    _with_unit,
 )
 from app.utils.documents import (
     extract_document_text,
@@ -414,6 +412,42 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
     assert resolved_city == "Казань"
     assert "-2.5°C" in brief
     assert "небольшой снег" in brief
+    assert "Днём:" in brief
+    assert "Осадки:" in brief
+    assert "По часам:" in brief
+
+    dry_brief = weather.format_brief_from_data(
+        {
+            "status": "ok",
+            "city": "Москва",
+            "current": {
+                "temp_c": 18.0,
+                "feels_like_c": 18.0,
+                "wind_ms": 2.0,
+                "weather_code": 0,
+                "condition": "ясно",
+            },
+            "hourly_next_24h": [
+                {
+                    "time": "12:00",
+                    "temp_c": 19.0,
+                    "precip_prob_pct": 0,
+                    "weather_code": 0,
+                    "condition": "ясно",
+                }
+            ],
+            "daily": [
+                {
+                    "temp_min_c": 12.0,
+                    "temp_max_c": 21.0,
+                    "precip_prob_pct": 0,
+                    "weather_code": 0,
+                    "condition": "ясно",
+                }
+            ],
+        }
+    )
+    assert "без осадков" in dry_brief
 
 
 async def test_code_runner_executes_isolated_and_enforces_timeout(
@@ -545,12 +579,6 @@ async def test_photo_and_document_handlers_with_vision_override() -> None:
 
 async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
     assert _clean_text("☀️ Погода — +5°C и 100₽ 🔥") == "Погода — +5°C и 100₽"
-    assert _with_unit("-6.4", "°C") == "-6.4°C"
-    assert _with_unit("-6.4°C", "°C") == "-6.4°C"
-    assert _with_unit("3.8 м/с", " м/с") == "3.8 м/с"
-    assert _with_unit("3.8", " м/с") == "3.8 м/с"
-    assert _with_unit("95%", "%") == "95%"
-    assert _with_unit("95", "%") == "95%"
 
     lead_buf = io.BytesIO()
     Image.new("RGB", (640, 360), (29, 78, 216)).save(lead_buf, format="JPEG")
@@ -558,17 +586,6 @@ async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
     issue = NewspaperIssueData(
         now=datetime(2026, 12, 7, 8, 0, tzinfo=UTC),
         city_name="Москва",
-        weather=WeatherSummaryData(
-            city="Москва",
-            temp_c="-6.4°C",
-            feels_like_c="-11.0°C",
-            condition="снег",
-            wind_ms="4.5 м/с",
-            day_range_c="-8.0…-4.0°C",
-            precip_pct="85%",
-        ),
-        reminders=["09:30 · Позвонить в сервис"],
-        tasks=["#1 · Подготовить отчёт 🚀"],
         world=[
             NewsCardItem(
                 title="Ключевая встреча лидеров 🌍",
@@ -619,7 +636,7 @@ async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
             assert img.format == "PNG"
             assert img.width == 1080
             if idx == 0:
-                assert img.height >= 900
+                assert img.height >= 700
             else:
                 # Corrupt/invalid photo must not leave empty 280px hero padding
                 assert 300 <= img.height < 520

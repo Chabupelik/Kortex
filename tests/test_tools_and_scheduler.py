@@ -561,16 +561,25 @@ async def test_briefing_service_includes_news_and_manual_command(
     fake_web.fetch_news_digest.assert_awaited_once_with("Москва", enrich=True)
     fake_web.download_images.assert_awaited_once()
     placeholder.delete.assert_awaited_once()
+    assert msg.answer.await_count == 2
+    sent_summary = msg.answer.await_args_list[1].args[0]
+    assert "Погода (Москва)" in sent_summary
+    assert "Проверить деплой" in sent_summary
+    assert "Свежие новости" not in sent_summary
+
     msg.answer_media_group.assert_awaited_once()
     media_list = msg.answer_media_group.await_args.kwargs["media"]
     assert len(media_list) == 3
+    assert media_list[0].caption is None
     first_bytes = media_list[0].media.data
     with Image.open(io.BytesIO(first_bytes)) as rendered_page:
         assert rendered_page.width == 1080
-        assert rendered_page.height > 700
+        assert rendered_page.height >= 550
 
     pkg = await briefing.build_briefing_package_for_user(101)
     assert len(pkg.pages) == 3
+    assert "Погода (Москва)" in pkg.summary_html
+    assert "Проверить деплой" in pkg.summary_html
     assert "Утренний брифинг" in pkg.html_fallback
     assert "Погода (Москва)" in pkg.html_fallback
     assert "Проверить деплой" in pkg.html_fallback

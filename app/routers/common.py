@@ -130,14 +130,18 @@ async def briefing_command(
         await status_msg.delete()
 
     if pkg.pages:
+        await answer_html_long(message, pkg.summary_html)
         try:
-            await answer_media_album(message, pkg.pages, caption=pkg.caption)
+            await answer_media_album(message, pkg.pages)
             return
         except Exception:
             logger.warning(
                 "Failed to send briefing album, falling back to HTML text",
                 exc_info=True,
             )
+            if pkg.news_html:
+                await answer_html_long(message, pkg.news_html)
+            return
 
     await answer_html_long(message, pkg.html_fallback)
 

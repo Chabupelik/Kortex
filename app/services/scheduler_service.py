@@ -123,12 +123,12 @@ class SchedulerService:
                     shared_context=shared_context,
                 )
                 if pkg.pages:
+                    await send_bot_html_long(self._bot, user_id, pkg.summary_html)
                     try:
                         await send_bot_media_album(
                             self._bot,
                             user_id,
                             pkg.pages,
-                            caption=pkg.caption,
                         )
                         continue
                     except Exception:
@@ -137,6 +137,9 @@ class SchedulerService:
                             user_id,
                             exc_info=True,
                         )
+                        if pkg.news_html:
+                            await send_bot_html_long(self._bot, user_id, pkg.news_html)
+                        continue
                 await send_bot_html_long(self._bot, user_id, pkg.html_fallback)
             except Exception:
                 logger.exception("Failed to send morning digest to user_id=%s", user_id)
