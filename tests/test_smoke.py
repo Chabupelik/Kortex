@@ -21,4 +21,9 @@ def test_dispatcher_bootstrap(test_settings: Settings) -> None:
     assert dp["settings"] is test_settings
     assert "openai_client" in dp.workflow_data
     assert "assistant_service" in dp.workflow_data
-    assert [r.name for r in dp.sub_routers] == ["common_commands", "assistant_chat"]
+    assert "forward_buffer" in dp.workflow_data
+    assert [r.name for r in dp.sub_routers] == [
+        "common_commands",
+        "callbacks",
+        "assistant_chat",
+    ]

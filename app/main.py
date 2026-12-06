@@ -18,6 +18,7 @@ from app.integrations.openai_client import OpenAIClient
 from app.middlewares import AccessMiddleware, DbSessionMiddleware, TypingMiddleware
 from app.routers import setup_routers
 from app.services.assistant_service import AssistantService, LLMClientProtocol
+from app.services.forward_buffer_service import ForwardBufferService
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +37,12 @@ def create_container(
         history_limit=cfg.dialog_history_limit,
         history_max_chars=cfg.dialog_history_max_chars,
     )
+    forward_buffer = ForwardBufferService(timezone_name=cfg.timezone)
     return {
         "settings": cfg,
         "openai_client": llm_client,
         "assistant_service": assistant_service,
+        "forward_buffer": forward_buffer,
     }
 
 
@@ -95,12 +98,14 @@ async def main() -> None:
     )
     dp = create_dispatcher(settings=settings, container=container)
     openai_client = container["openai_client"]
+    forward_buffer: ForwardBufferService = container["forward_buffer"]
 
     try:
         logger.info("Starting Kortex Telegram bot...")
         await bot.delete_webhook(drop_pending_updates=True)
         await dp.start_polling(bot)
     finally:
+        await forward_buffer.stop()
         if isinstance(openai_client, OpenAIClient):
             await openai_client.close()
         await close_redis_client()

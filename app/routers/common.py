@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.chat_message_repo import ChatMessageRepository
 from app.services.assistant_service import AssistantService
+from app.services.forward_buffer_service import ForwardBufferService
 
 router = Router(name="common_commands")
 
@@ -16,7 +17,8 @@ async def start_command(message: types.Message) -> None:
     """Handle /start command."""
     await message.answer(
         "<b>Kortex</b> на связи.\n"
-        "Отправь текстовый запрос или голосовое сообщение — отвечу с учётом контекста диалога.\n\n"
+        "Отправь текстовый запрос, голосовое или перешли пачку сообщений — "
+        "отвечу с учётом контекста диалога.\n\n"
         "Команды: /help, /clear",
     )
 
@@ -29,6 +31,7 @@ async def help_command(message: types.Message) -> None:
         "<b>Что уже работает:</b>\n"
         "• Текстовые сообщения с памятью последних сообщений диалога\n"
         "• Голосовые сообщения (Whisper → LLM)\n"
+        "• Пакетный приём пересланных сообщений (можно нажать кнопку или дописать свой вопрос)\n"
         "• <code>/clear</code> — сбросить историю текущего диалога\n\n"
         "Долговременная RAG-память, задачи, напоминания и тулы подключим на следующих этапах.",
     )
@@ -40,9 +43,16 @@ async def clear_command(
     message: types.Message,
     assistant_service: AssistantService,
     session: AsyncSession | None = None,
+    forward_buffer: ForwardBufferService | None = None,
 ) -> None:
-    """Clear recent dialog history stored in PostgreSQL."""
-    if message.from_user is None or session is None:
+    """Clear recent dialog history and any pending forwarded messages."""
+    if message.from_user is None:
+        return
+
+    if forward_buffer is not None:
+        forward_buffer.clear(message.from_user.id)
+
+    if session is None:
         return
 
     repo = ChatMessageRepository(session)

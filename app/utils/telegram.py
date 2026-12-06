@@ -3,15 +3,19 @@ from __future__ import annotations
 import html
 import logging
 import re
+from typing import Literal
 
 from aiogram import types
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 
+from app.schemas.assistant import UserContext
+
 logger = logging.getLogger(__name__)
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 _MARKDOWN_SPLIT_LENGTH = 3500
+_MAX_REPLY_QUOTE_CHARS = 1000
 
 _FENCED_CODE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```")
 _FENCED_PLAIN_RE = re.compile(r"```([\s\S]*?)```")
@@ -136,3 +140,39 @@ async def answer_long(
         except TelegramBadRequest:
             logger.warning("Telegram HTML parse failed, falling back to plain text")
             await message.answer(chunk, parse_mode=None)
+
+
+def extract_reply_text(message: types.Message) -> str | None:
+    """Extract a bounded excerpt from a replied-to Telegram message."""
+    reply = getattr(message, "reply_to_message", None)
+    if reply is None:
+        return None
+
+    raw = getattr(reply, "text", None) or getattr(reply, "caption", None) or ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > _MAX_REPLY_QUOTE_CHARS:
+        return f"{cleaned[:_MAX_REPLY_QUOTE_CHARS].rstrip()}…"
+    return cleaned
+
+
+def build_user_context(
+    user: types.User | None,
+    chat: types.Chat | None,
+    input_mode: Literal["text", "voice"] = "text",
+    reply_to_text: str | None = None,
+) -> UserContext | None:
+    """Build normalized UserContext from Telegram user and chat objects."""
+    if user is None:
+        return None
+
+    return UserContext(
+        user_id=user.id,
+        full_name=(getattr(user, "full_name", "") or "").strip(),
+        username=getattr(user, "username", None),
+        language_code=getattr(user, "language_code", None),
+        chat_type=getattr(chat, "type", None),
+        input_mode=input_mode,
+        reply_to_text=reply_to_text,
+    )

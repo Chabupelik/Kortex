@@ -6,10 +6,18 @@ from app.services.assistant_service import (
     HistoryMessageProtocol,
     LLMClientProtocol,
 )
+from app.services.forward_buffer_service import (
+    ForwardBufferService,
+    ForwardedItem,
+    PendingForwardBatch,
+)
 
 __all__ = [
     "AssistantService",
     "ChatHistoryProtocol",
+    "ForwardBufferService",
+    "ForwardedItem",
     "HistoryMessageProtocol",
     "LLMClientProtocol",
+    "PendingForwardBatch",
 ]

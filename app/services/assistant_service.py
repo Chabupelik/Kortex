@@ -182,6 +182,7 @@ class AssistantService:
         user_id: int | None = None,
         history_repo: ChatHistoryProtocol | None = None,
         user_context: UserContext | None = None,
+        extra_context: str | None = None,
     ) -> AssistantReply:
         """Generate an assistant response using user context and recent dialog history."""
         cleaned = user_text.strip()
@@ -205,11 +206,15 @@ class AssistantService:
             )
             history_messages = self._trim_history(recent)
 
-        llm_user_content = cleaned
+        context_blocks: list[str] = []
+        if extra_context:
+            context_blocks.append(extra_context)
         if user_context is not None and user_context.reply_to_text:
-            llm_user_content = (
-                f"[Ответ на сообщение]:\n{user_context.reply_to_text}\n\n{cleaned}"
+            context_blocks.append(
+                f"[Ответ на сообщение]:\n{user_context.reply_to_text}"
             )
+        context_blocks.append(cleaned)
+        llm_user_content = "\n\n".join(context_blocks)
 
         system_prompt = self._build_system_prompt(
             user_context=user_context,
@@ -268,6 +273,17 @@ class AssistantService:
             tool_calls_used=tool_calls_used,
         )
 
+    async def transcribe_voice(
+        self,
+        audio_bytes: bytes,
+        filename: str = "voice.ogg",
+    ) -> str:
+        """Transcribe voice audio bytes via the configured STT client."""
+        return await self._llm.transcribe_audio(
+            audio_bytes=audio_bytes,
+            filename=filename,
+        )
+
     async def handle_voice(
         self,
         audio_bytes: bytes,
@@ -276,9 +292,10 @@ class AssistantService:
         user_id: int | None = None,
         history_repo: ChatHistoryProtocol | None = None,
         user_context: UserContext | None = None,
+        extra_context: str | None = None,
     ) -> AssistantReply:
         """Transcribe voice audio and generate an assistant reply."""
-        transcribed = await self._llm.transcribe_audio(
+        transcribed = await self.transcribe_voice(
             audio_bytes=audio_bytes,
             filename=filename,
         )
@@ -298,6 +315,7 @@ class AssistantService:
             user_id=user_id,
             history_repo=history_repo,
             user_context=voice_context,
+            extra_context=extra_context,
         )
         return reply.model_copy(update={"transcribed_text": transcribed})
 
