@@ -9,6 +9,7 @@ from app.services.forward_buffer_service import (
     ForwardBufferService,
     ForwardedItem,
     PendingForwardBatch,
+    PoppedForwards,
 )
 from app.services.memory_service import MemoryHit, MemoryService
 from app.services.reminder_service import ReminderService
@@ -26,6 +27,7 @@ __all__ = [
     "MemoryHit",
     "MemoryService",
     "PendingForwardBatch",
+    "PoppedForwards",
     "ReminderService",
     "SchedulerService",
     "TaskService",

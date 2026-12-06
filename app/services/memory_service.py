@@ -63,7 +63,7 @@ class MemoryService:
         user_id: int,
         query: str,
         limit: int = 5,
-        min_score: float = 0.35,
+        min_score: float = 0.0,
     ) -> list[MemoryHit]:
         cleaned = query.strip()
         if not cleaned:
@@ -109,9 +109,9 @@ class MemoryService:
         self,
         user_id: int,
         query: str,
-        limit: int = 3,
-        min_score: float = 0.45,
-        max_chars: int = 900,
+        limit: int = 5,
+        min_score: float = 0.30,
+        max_chars: int = 1000,
     ) -> str:
         if len(query.strip()) < 4:
             return ""

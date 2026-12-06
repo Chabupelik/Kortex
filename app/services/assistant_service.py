@@ -132,10 +132,12 @@ class AssistantService:
                 "подключён — говори прямо, не выдумывай."
             ),
             (
-                "Личная память о пользователе: обязательно сохраняй через save_memory "
-                "факты о пользователе, его привычки, предпочтения, стек, железо, проекты "
-                "и планы, чтобы помнить их между сессиями. Не дублируй туда задачи, "
-                "напоминания и обычные бытовые вопросы."
+                "Личная память о пользователе: обязательно вызывай save_memory, "
+                "когда пользователь сообщает факты о себе, имени, возрасте, ДР, "
+                "близких, привычках, предпочтениях, проектах или просит запомнить. "
+                "НИКОГДА не отвечай «Запомнил», не вызвав save_memory! Если вопрос "
+                "касается прошлых фактов о пользователе и их нет ниже — обязательно "
+                "вызови search_memory. Не дублируй в память задачи и напоминания."
             ),
             (
                 "Инструменты и запрет на выдумки: НИКОГДА не угадывай из головы "
@@ -258,9 +260,15 @@ class AssistantService:
         extra_context: str | None = None,
         image_bytes: bytes | None = None,
         image_mime: str = "image/jpeg",
+        images: Sequence[tuple[bytes, str]] | None = None,
     ) -> AssistantReply:
+        attached_images: list[tuple[bytes, str]] = list(images or [])
+        if image_bytes is not None:
+            attached_images.append((image_bytes, image_mime))
+        attached_images = attached_images[:3]
+
         cleaned = user_text.strip()
-        if not cleaned and image_bytes is None:
+        if not cleaned and not attached_images:
             return AssistantReply(
                 text="Пришли текстовый запрос, файл, фото или голосовое."
             )
@@ -294,16 +302,20 @@ class AssistantService:
         user_message_content: Any = llm_user_content
         saved_user_content = llm_user_content
         model_override: str | None = None
-        if image_bytes is not None:
-            b64_image = base64.b64encode(image_bytes).decode("ascii")
-            user_message_content = [
-                {"type": "text", "text": llm_user_content},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:{image_mime};base64,{b64_image}"},
-                },
-            ]
-            saved_user_content = f"[Изображение] {llm_user_content}"
+        if attached_images:
+            parts: list[dict[str, Any]] = [{"type": "text", "text": llm_user_content}]
+            for raw_bytes, mime in attached_images:
+                b64_image = base64.b64encode(raw_bytes).decode("ascii")
+                parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime};base64,{b64_image}"},
+                    }
+                )
+            user_message_content = parts
+            saved_user_content = (
+                f"[Изображение ({len(attached_images)})] {llm_user_content}"
+            )
             if self._vision_model:
                 model_override = self._vision_model
 
@@ -405,6 +417,7 @@ class AssistantService:
         history_repo: ChatHistoryProtocol | None = None,
         user_context: UserContext | None = None,
         extra_context: str | None = None,
+        images: Sequence[tuple[bytes, str]] | None = None,
     ) -> AssistantReply:
         transcribed = await self.transcribe_voice(
             audio_bytes=audio_bytes,
@@ -427,6 +440,7 @@ class AssistantService:
             history_repo=history_repo,
             user_context=voice_context,
             extra_context=extra_context,
+            images=images,
         )
         return reply.model_copy(update={"transcribed_text": transcribed})
 
@@ -439,18 +453,20 @@ class AssistantService:
         user_id: int | None = None,
         user_context: UserContext | None = None,
         extra_context: str | None = None,
+        extra_images: Sequence[tuple[bytes, str]] | None = None,
     ) -> AssistantReply:
         prompt = (caption or "").strip() or (
             "Что на этом изображении или скриншоте? Если там текст, код или "
             "ошибка — прочитай и разбери по делу."
         )
+        all_images: list[tuple[bytes, str]] = list(extra_images or [])
+        all_images.append((image_bytes, mime_type))
         return await self.generate_reply(
             prompt,
             user_id=user_id,
             user_context=user_context,
             extra_context=extra_context,
-            image_bytes=image_bytes,
-            image_mime=mime_type,
+            images=all_images,
         )
 
     async def handle_document(

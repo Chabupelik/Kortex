@@ -43,7 +43,10 @@ class _DeterministicEmbedder:
             1.0 if "spake2" in lowered or "крипт" in lowered else 0.0,
             1.0 if "wispr" in lowered or "сертификат" in lowered else 0.0,
             1.0 if "vps" in lowered or "порт" in lowered else 0.0,
-        ] + [0.0] * 381
+            1.0
+            if any(w in lowered for w in ("девушк", "лет", "максим", "др"))
+            else 0.0,
+        ] + [0.0] * 380
 
 
 class _ToolLLMClient:
@@ -143,6 +146,19 @@ async def test_memory_service_save_hybrid_search_and_auto_rag(
         user_id=101, query="порт VPS", min_score=0.3
     )
     assert "2053" in rag_block
+
+    await memory_svc.save_memory(
+        user_id=101,
+        content="Максиму 18 лет, ДР 23 октября; девушка Аня, 18 лет, ДР 25 апреля",
+        category="personal",
+        tags=["максим", "аня"],
+    )
+    personal_rag = await memory_svc.format_context_memories(
+        user_id=101,
+        query="Че знаешь обо мне? У меня есть девушка, скок мне лет",
+    )
+    assert "Аня" in personal_rag
+    assert "18" in personal_rag
 
 
 async def test_brain_dump_tool_calling_and_commands(

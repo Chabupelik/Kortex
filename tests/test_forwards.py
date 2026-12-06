@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -192,4 +193,59 @@ async def test_forwarded_callbacks_analyze_and_cancel() -> None:
     prompt_msg.edit_text.assert_awaited_once_with(
         "Пересланные сообщения сброшены.", reply_markup=None
     )
+    await buffer.stop()
+
+
+async def test_forwarded_photo_attached_to_multimodal_prompt() -> None:
+    llm = _StubLLM()
+    service = AssistantService(llm)
+    buffer = ForwardBufferService(debounce_seconds=0.02)
+
+    bot = MagicMock(spec=Bot)
+
+    async def _dl(file: Any, destination: io.BytesIO) -> io.BytesIO:
+        destination.write(b"fake-screenshot")
+        destination.seek(0)
+        return destination
+
+    bot.download = AsyncMock(side_effect=_dl)
+    bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=888))
+    bot.edit_message_reply_markup = AsyncMock()
+
+    fwd_photo = MagicMock(spec=types.Message)
+    fwd_photo.from_user = SimpleNamespace(id=101)
+    fwd_photo.chat = SimpleNamespace(id=101)
+    fwd_photo.bot = bot
+    fwd_photo.forward_origin = types.MessageOriginHiddenUser(
+        date=datetime(2026, 12, 6, 14, 0, tzinfo=UTC),
+        sender_user_name="Аня",
+    )
+    fwd_photo.text = None
+    fwd_photo.caption = None
+    fwd_photo.voice = None
+    fwd_photo.document = None
+    fwd_photo.video = None
+    fwd_photo.video_note = None
+    fwd_photo.sticker = None
+    fwd_photo.photo = [SimpleNamespace(file_id="scr-1", file_size=256)]
+
+    await handle_forwarded_message(fwd_photo, service, buffer)
+    await asyncio.sleep(0.05)
+
+    followup = MagicMock(spec=types.Message)
+    followup.from_user = SimpleNamespace(
+        id=101, full_name="Максим", username=None, language_code="ru"
+    )
+    followup.chat = SimpleNamespace(id=101, type="private")
+    followup.bot = bot
+    followup.reply_to_message = None
+    followup.text = "Что там на скриншоте?"
+    followup.answer = AsyncMock()
+
+    await handle_text_message(followup, service, forward_buffer=buffer)
+
+    sent_content = llm.calls[0][-1]["content"]
+    assert isinstance(sent_content, list)
+    assert "Приложенное фото/скриншот" in sent_content[0]["text"]
+    assert sent_content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     await buffer.stop()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 from sqlalchemy import case, delete, func, select
@@ -24,6 +25,12 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
     return dot / (norm_a * norm_b)
+
+
+def _build_or_tsquery(query_text: str) -> str:
+    tokens = [re.sub(r"[^\w]", "", t.lower()) for t in query_text.split()]
+    unique_terms = list(dict.fromkeys(t for t in tokens if len(t) >= 3))[:12]
+    return " | ".join(unique_terms)
 
 
 class MemoryRepository(BaseRepository[Memory]):
@@ -106,20 +113,24 @@ class MemoryRepository(BaseRepository[Memory]):
         limit: int,
     ) -> list[MemoryMatch]:
         vec_score = 1.0 - Memory.embedding.cosine_distance(query_embedding)
-        fts_score = func.coalesce(
-            func.ts_rank_cd(
-                func.to_tsvector("russian", Memory.content),
-                func.plainto_tsquery("russian", query_text),
-            ),
-            0.0,
-        )
         exact_boost = case(
             (Memory.content.ilike(f"%{query_text.strip()}%"), 0.2),
             else_=0.0,
         )
-        hybrid_score = (
-            0.75 * vec_score + 0.25 * func.least(fts_score, 1.0) + exact_boost
-        ).label("score")
+        or_expr = _build_or_tsquery(query_text)
+        if or_expr:
+            fts_score = func.coalesce(
+                func.ts_rank_cd(
+                    func.to_tsvector("russian", Memory.content),
+                    func.to_tsquery("russian", or_expr),
+                ),
+                0.0,
+            )
+            hybrid_expr = vec_score + 0.25 * func.least(fts_score, 1.0) + exact_boost
+        else:
+            hybrid_expr = vec_score + exact_boost
+
+        hybrid_score = hybrid_expr.label("score")
 
         stmt = (
             select(Memory, hybrid_score)
@@ -141,7 +152,10 @@ class MemoryRepository(BaseRepository[Memory]):
         result = await self.session.execute(stmt)
         memories = list(result.scalars().all())
 
-        tokens = [t.lower() for t in query_text.split() if len(t) >= 2]
+        tokens = [
+            re.sub(r"[^\w]", "", t.lower()) for t in query_text.split() if len(t) >= 3
+        ]
+        tokens = [t for t in tokens if t]
         matches: list[MemoryMatch] = []
         for entry in memories:
             vec_sim = _cosine_similarity(list(entry.embedding), query_embedding)
@@ -150,7 +164,7 @@ class MemoryRepository(BaseRepository[Memory]):
                 sum(1 for t in tokens if t in lowered) / len(tokens) if tokens else 0.0
             )
             exact = 0.2 if query_text.strip().lower() in lowered else 0.0
-            score = 0.75 * vec_sim + 0.25 * lexical_hits + exact
+            score = vec_sim + 0.25 * lexical_hits + exact
             matches.append(MemoryMatch(memory=entry, score=score))
 
         matches.sort(key=lambda m: (m.score, m.memory.id), reverse=True)

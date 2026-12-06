@@ -44,10 +44,12 @@ def _format_forward_count_prompt(count: int) -> str:
     )
 
 
-async def _extract_forwarded_text(
+async def _extract_forwarded_item(
     message: types.Message,
     assistant_service: AssistantService,
-) -> str:
+    sender: str,
+    sent_at: str | None,
+) -> ForwardedItem:
     text = (message.text or message.caption or "").strip()
     if message.voice is not None and message.bot is not None:
         buffer = io.BytesIO()
@@ -55,64 +57,89 @@ async def _extract_forwarded_text(
             await message.bot.download(message.voice, destination=buffer)
             transcript = await assistant_service.transcribe_voice(buffer.getvalue())
             if transcript:
-                return f"[Голосовое]: {transcript}"
+                return ForwardedItem(
+                    sender=sender, sent_at=sent_at, text=f"[Голосовое]: {transcript}"
+                )
         except Exception:
             logger.exception("Failed to transcribe forwarded voice message")
-        return "[Голосовое сообщение]"
-
-    if (
-        message.document is not None
-        and message.bot is not None
-        and not is_image_document(
-            message.document.mime_type, message.document.file_name
+        return ForwardedItem(
+            sender=sender, sent_at=sent_at, text="[Голосовое сообщение]"
         )
-        and (message.document.file_size or 0) <= _MAX_TELEGRAM_FILE_BYTES
-    ):
-        name = message.document.file_name or "file.txt"
-        buffer = io.BytesIO()
-        try:
-            await message.bot.download(message.document, destination=buffer)
-            extracted = extract_document_text(buffer.getvalue(), name, max_chars=1500)
-            if extracted:
-                prefix = f"{text}\n" if text else ""
-                return f"{prefix}[Документ {name}]:\n{extracted}"
-        except Exception:
-            logger.warning("Could not parse forwarded document %s", name)
-        return f"[Документ: {name}]"
 
-    if (
-        message.document is not None
-        and message.bot is not None
-        and not is_image_document(
-            message.document.mime_type, message.document.file_name
+    if message.photo and message.bot is not None:
+        largest = message.photo[-1]
+        if (largest.file_size or 0) <= _MAX_TELEGRAM_FILE_BYTES:
+            buffer = io.BytesIO()
+            try:
+                await message.bot.download(largest, destination=buffer)
+                label = (
+                    f"{text}\n[Приложенное изображение]"
+                    if text
+                    else "[Приложенное фото/скриншот — см. изображение]"
+                )
+                return ForwardedItem(
+                    sender=sender,
+                    sent_at=sent_at,
+                    text=label,
+                    image_bytes=buffer.getvalue(),
+                    image_mime="image/jpeg",
+                )
+            except Exception:
+                logger.warning("Could not download forwarded photo", exc_info=True)
+        return ForwardedItem(
+            sender=sender,
+            sent_at=sent_at,
+            text=text or "[Фото без подписи]",
         )
-        and (message.document.file_size or 0) <= _MAX_TELEGRAM_FILE_BYTES
-    ):
-        name = message.document.file_name or "file.txt"
-        buffer = io.BytesIO()
-        try:
-            await message.bot.download(message.document, destination=buffer)
-            extracted = extract_document_text(buffer.getvalue(), name, max_chars=1500)
-            if extracted:
-                prefix = f"{text}\n" if text else ""
-                return f"{prefix}[Документ {name}]:\n{extracted}"
-        except Exception:
-            logger.warning("Could not parse forwarded document %s", name)
-        return f"[Документ: {name}]"
+
+    if message.document is not None and message.bot is not None:
+        doc = message.document
+        name = doc.file_name or "file.txt"
+        if (doc.file_size or 0) <= _MAX_TELEGRAM_FILE_BYTES:
+            buffer = io.BytesIO()
+            try:
+                await message.bot.download(doc, destination=buffer)
+                if is_image_document(doc.mime_type, name):
+                    label = (
+                        f"{text}\n[Приложенный скриншот {name}]"
+                        if text
+                        else f"[Приложенный скриншот {name} — см. изображение]"
+                    )
+                    return ForwardedItem(
+                        sender=sender,
+                        sent_at=sent_at,
+                        text=label,
+                        image_bytes=buffer.getvalue(),
+                        image_mime=guess_image_mime(doc.mime_type, name),
+                    )
+                extracted = extract_document_text(
+                    buffer.getvalue(), name, max_chars=1500
+                )
+                if extracted:
+                    prefix = f"{text}\n" if text else ""
+                    return ForwardedItem(
+                        sender=sender,
+                        sent_at=sent_at,
+                        text=f"{prefix}[Документ {name}]:\n{extracted}",
+                    )
+            except Exception:
+                logger.warning("Could not parse forwarded document %s", name)
+        return ForwardedItem(
+            sender=sender,
+            sent_at=sent_at,
+            text=text or f"[Документ: {name}]",
+        )
 
     if text:
-        return text
-    if message.photo:
-        return "[Фото без подписи]"
-    if message.document:
-        name = getattr(message.document, "file_name", None) or "файл"
-        return f"[Документ: {name}]"
+        return ForwardedItem(sender=sender, sent_at=sent_at, text=text)
     if message.video or message.video_note:
-        return "[Видео]"
+        return ForwardedItem(sender=sender, sent_at=sent_at, text="[Видео]")
     if message.sticker:
         emoji = getattr(message.sticker, "emoji", "") or ""
-        return f"[Стикер {emoji}]".strip()
-    return "[Вложение без текста]"
+        return ForwardedItem(
+            sender=sender, sent_at=sent_at, text=f"[Стикер {emoji}]".strip()
+        )
+    return ForwardedItem(sender=sender, sent_at=sent_at, text="[Вложение без текста]")
 
 
 async def _clear_forward_prompt_markup(
@@ -133,13 +160,13 @@ async def _clear_forward_prompt_markup(
 def _consume_pending_forwards(
     forward_buffer: ForwardBufferService | None,
     user_id: int | None,
-) -> tuple[str | None, tuple[int, int] | None]:
+) -> tuple[str | None, list[tuple[bytes, str]], tuple[int, int] | None]:
     if forward_buffer is None or user_id is None:
-        return None, None
+        return None, [], None
     popped = forward_buffer.pop_pending(user_id)
     if popped is None:
-        return None, None
-    return popped
+        return None, [], None
+    return popped.text, popped.images, popped.prompt_ref
 
 
 @router.message(F.forward_origin)
@@ -153,8 +180,7 @@ async def handle_forwarded_message(
         return
 
     sender, sent_at = forward_buffer.format_origin(message)
-    content = await _extract_forwarded_text(message, assistant_service)
-    item = ForwardedItem(sender=sender, sent_at=sent_at, text=content)
+    item = await _extract_forwarded_item(message, assistant_service, sender, sent_at)
 
     bot = message.bot
 
@@ -198,7 +224,9 @@ async def handle_voice_message(
 
     from_user = getattr(message, "from_user", None)
     user_id = from_user.id if from_user is not None else None
-    extra_context, prompt_ref = _consume_pending_forwards(forward_buffer, user_id)
+    extra_context, fwd_images, prompt_ref = _consume_pending_forwards(
+        forward_buffer, user_id
+    )
     await _clear_forward_prompt_markup(message.bot, prompt_ref)
 
     user_context = build_user_context(
@@ -216,6 +244,7 @@ async def handle_voice_message(
             user_id=user_id,
             user_context=user_context,
             extra_context=extra_context,
+            images=fwd_images or None,
         )
     except Exception:
         logger.exception("Failed to process voice message")
@@ -249,7 +278,9 @@ async def handle_photo_message(
 
     from_user = getattr(message, "from_user", None)
     user_id = from_user.id if from_user is not None else None
-    extra_context, prompt_ref = _consume_pending_forwards(forward_buffer, user_id)
+    extra_context, fwd_images, prompt_ref = _consume_pending_forwards(
+        forward_buffer, user_id
+    )
     await _clear_forward_prompt_markup(message.bot, prompt_ref)
 
     user_context = build_user_context(
@@ -268,6 +299,7 @@ async def handle_photo_message(
             user_id=user_id,
             user_context=user_context,
             extra_context=extra_context,
+            extra_images=fwd_images or None,
         )
     except Exception:
         logger.exception("Failed to process photo message")
@@ -296,7 +328,9 @@ async def handle_document_message(
 
     from_user = getattr(message, "from_user", None)
     user_id = from_user.id if from_user is not None else None
-    extra_context, prompt_ref = _consume_pending_forwards(forward_buffer, user_id)
+    extra_context, fwd_images, prompt_ref = _consume_pending_forwards(
+        forward_buffer, user_id
+    )
     await _clear_forward_prompt_markup(message.bot, prompt_ref)
 
     user_context = build_user_context(
@@ -317,6 +351,7 @@ async def handle_document_message(
                 user_id=user_id,
                 user_context=user_context,
                 extra_context=extra_context,
+                extra_images=fwd_images or None,
             )
         else:
             reply = await assistant_service.handle_document(
@@ -352,7 +387,9 @@ async def handle_text_message(
 
     from_user = getattr(message, "from_user", None)
     user_id = from_user.id if from_user is not None else None
-    extra_context, prompt_ref = _consume_pending_forwards(forward_buffer, user_id)
+    extra_context, fwd_images, prompt_ref = _consume_pending_forwards(
+        forward_buffer, user_id
+    )
     await _clear_forward_prompt_markup(getattr(message, "bot", None), prompt_ref)
 
     user_context = build_user_context(
@@ -367,6 +404,7 @@ async def handle_text_message(
             user_id=user_id,
             user_context=user_context,
             extra_context=extra_context,
+            images=fwd_images or None,
         )
     except Exception:
         logger.exception("Failed to generate assistant reply")

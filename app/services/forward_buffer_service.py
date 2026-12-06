@@ -13,12 +13,16 @@ from aiogram import types
 
 logger = logging.getLogger(__name__)
 
+_MAX_FORWARD_IMAGES = 3
+
 
 @dataclass(slots=True)
 class ForwardedItem:
     sender: str
     sent_at: str | None
     text: str
+    image_bytes: bytes | None = None
+    image_mime: str = "image/jpeg"
 
 
 @dataclass(slots=True)
@@ -27,6 +31,13 @@ class PendingForwardBatch:
     prompt_chat_id: int | None = None
     prompt_message_id: int | None = None
     updated_at: float = field(default_factory=time.monotonic)
+
+
+@dataclass(slots=True)
+class PoppedForwards:
+    text: str
+    images: list[tuple[bytes, str]]
+    prompt_ref: tuple[int, int] | None
 
 
 class ForwardBufferService:
@@ -159,10 +170,7 @@ class ForwardBufferService:
         if time.monotonic() - batch.updated_at > self._ttl_seconds:
             self._pending.pop(user_id, None)
 
-    def pop_pending(
-        self,
-        user_id: int,
-    ) -> tuple[str, tuple[int, int] | None] | None:
+    def pop_pending(self, user_id: int) -> PoppedForwards | None:
         self._evict_expired(user_id)
 
         timer = self._timers.pop(user_id, None)
@@ -183,7 +191,17 @@ class ForwardBufferService:
         if not items:
             return None
 
-        return self._format_items(items), prompt_ref
+        images = [
+            (item.image_bytes, item.image_mime)
+            for item in items
+            if item.image_bytes is not None
+        ][:_MAX_FORWARD_IMAGES]
+
+        return PoppedForwards(
+            text=self._format_items(items),
+            images=images,
+            prompt_ref=prompt_ref,
+        )
 
     def _format_items(self, items: list[ForwardedItem]) -> str:
         blocks: list[str] = ["[Пересланные сообщения]:"]

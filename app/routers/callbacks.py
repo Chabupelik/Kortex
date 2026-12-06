@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 router = Router(name="callbacks")
 
 _DEFAULT_FORWARD_ANALYZE_PROMPT = (
-    "Разбери эти пересланные сообщения: кратко передай суть, контекст и "
-    "ключевые выводы."
+    "Разбери эти пересланные сообщения (включая вложенные скриншоты/фото, если есть): "
+    "кратко передай суть, контекст и ключевые выводы."
 )
 
 
@@ -39,7 +39,6 @@ async def analyze_forwarded_callback(
                 await msg.edit_reply_markup(reply_markup=None)
         return
 
-    combined_forwards, _ = popped
     await call.answer("Разбираю...")
 
     if not isinstance(msg, types.Message):
@@ -57,14 +56,16 @@ async def analyze_forwarded_callback(
                     _DEFAULT_FORWARD_ANALYZE_PROMPT,
                     user_id=call.from_user.id,
                     user_context=user_context,
-                    extra_context=combined_forwards,
+                    extra_context=popped.text,
+                    images=popped.images or None,
                 )
         else:
             reply = await assistant_service.generate_reply(
                 _DEFAULT_FORWARD_ANALYZE_PROMPT,
                 user_id=call.from_user.id,
                 user_context=user_context,
-                extra_context=combined_forwards,
+                extra_context=popped.text,
+                images=popped.images or None,
             )
     except Exception:
         logger.exception("Failed to analyze forwarded messages")
