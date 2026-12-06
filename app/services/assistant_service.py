@@ -138,10 +138,12 @@ class AssistantService:
                 "напоминания и обычные бытовые вопросы."
             ),
             (
-                "Инструменты: в потоке мыслей разбивай сущности по тулам "
-                "(save_memory, manage_tasks, set_reminder). Для актуальных данных "
-                "используй web_search, fetch_url, get_weather, для точных расчётов — "
-                "run_python. Даты для тулов передавай в ISO 8601."
+                "Инструменты и запрет на выдумки: НИКОГДА не угадывай из головы "
+                "погоду (всегда вызывай get_weather), свежие новости/версии (всегда "
+                "web_search), содержимое URL (всегда fetch_url), арифметику, даты/"
+                "дни недели на другие годы и парсинг (всегда run_python). В потоке "
+                "мыслей разбивай сущности по save_memory, manage_tasks, set_reminder. "
+                "Даты для тулов передавай в ISO 8601."
             ),
             (
                 f"Сейчас ({self._timezone_name}): "
@@ -351,6 +353,11 @@ class AssistantService:
             messages.append(completion.raw_message)
             for call in completion.tool_calls:
                 tool_calls_used += 1
+                logger.info(
+                    "Executing tool '%s' args=%s",
+                    call.name,
+                    call.arguments[:200],
+                )
                 if self._tool_registry is not None and effective_user_id is not None:
                     tool_output = await self._tool_registry.execute(
                         call.name,

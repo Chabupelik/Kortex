@@ -90,6 +90,10 @@ class WeatherIntegration:
                         "temperature_2m,apparent_temperature,precipitation,"
                         "weather_code,wind_speed_10m"
                     ),
+                    "hourly": (
+                        "temperature_2m,precipitation_probability,"
+                        "weather_code,wind_speed_10m"
+                    ),
                     "daily": (
                         "weather_code,temperature_2m_max,temperature_2m_min,"
                         "precipitation_probability_max"
@@ -126,6 +130,35 @@ class WeatherIntegration:
                 }
             )
 
+        hourly = data.get("hourly", {})
+        h_times = hourly.get("time", [])
+        h_temps = hourly.get("temperature_2m", [])
+        h_precip = hourly.get("precipitation_probability", [])
+        h_codes = hourly.get("weather_code", [])
+        h_wind = hourly.get("wind_speed_10m", [])
+        current_time = str(current.get("time", ""))
+
+        hourly_forecast = []
+        start_idx = 0
+        if current_time and h_times:
+            for i, ts in enumerate(h_times):
+                if str(ts) >= current_time:
+                    start_idx = i
+                    break
+
+        for idx in range(start_idx, min(len(h_times), start_idx + 24), 3):
+            hourly_forecast.append(
+                {
+                    "time": str(h_times[idx])[11:16],
+                    "temp_c": h_temps[idx] if idx < len(h_temps) else None,
+                    "precip_prob_pct": h_precip[idx] if idx < len(h_precip) else None,
+                    "wind_ms": h_wind[idx] if idx < len(h_wind) else None,
+                    "condition": _describe_wmo(
+                        h_codes[idx] if idx < len(h_codes) else None
+                    ),
+                }
+            )
+
         return {
             "status": "ok",
             "city": loc.get("name", target_city),
@@ -137,6 +170,7 @@ class WeatherIntegration:
                 "precipitation_mm": current.get("precipitation"),
                 "condition": _describe_wmo(current.get("weather_code")),
             },
+            "hourly_next_24h": hourly_forecast,
             "daily": forecast,
         }
 

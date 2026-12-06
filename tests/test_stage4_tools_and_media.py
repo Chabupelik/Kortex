@@ -53,7 +53,7 @@ class _MediaLLMClient:
 
 def test_validate_public_url_blocks_ssrf() -> None:
     assert (
-        _validate_public_url("https://example.com/path") == "https://example.com/path"
+        _validate_public_url("https://example.com/path»") == "https://example.com/path"
     )
 
     for bad in (
@@ -102,11 +102,26 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
     forecast_resp.raise_for_status = MagicMock()
     forecast_resp.json.return_value = {
         "current": {
+            "time": "2026-12-06T17:00",
             "temperature_2m": -2.5,
             "apparent_temperature": -6.0,
             "wind_speed_10m": 4.2,
             "precipitation": 0.0,
             "weather_code": 71,
+        },
+        "hourly": {
+            "time": [
+                "2026-12-06T16:00",
+                "2026-12-06T17:00",
+                "2026-12-06T18:00",
+                "2026-12-06T19:00",
+                "2026-12-06T20:00",
+                "2026-12-06T21:00",
+            ],
+            "temperature_2m": [-2.0, -2.5, -3.0, -3.5, -4.0, -4.5],
+            "precipitation_probability": [10, 20, 30, 40, 50, 40],
+            "wind_speed_10m": [3.0, 4.2, 4.0, 3.8, 3.5, 3.2],
+            "weather_code": [3, 71, 71, 71, 73, 73],
         },
         "daily": {
             "time": ["2026-12-06"],
@@ -119,11 +134,16 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
 
     mock_client = AsyncMock()
     mock_client.__aenter__.return_value = mock_client
-    mock_client.get = AsyncMock(side_effect=[geo_resp, forecast_resp])
+    mock_client.get = AsyncMock(
+        side_effect=[geo_resp, forecast_resp, geo_resp, forecast_resp]
+    )
 
     with patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client):
+        full = await weather.get_weather(days=1)
         brief = await weather.format_brief_today()
 
+    assert full["hourly_next_24h"][0]["time"] == "17:00"
+    assert full["hourly_next_24h"][1]["time"] == "20:00"
     assert "Москва" in brief
     assert "-2.5°C" in brief
     assert "небольшой снег" in brief

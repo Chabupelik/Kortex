@@ -31,7 +31,8 @@ def _is_forbidden_ip(ip_str: str) -> bool:
 
 
 def _validate_public_url(url: str) -> str:
-    parsed = urlparse(url.strip())
+    cleaned_url = url.strip().strip("<>\"'»«")
+    parsed = urlparse(cleaned_url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Only http/https URLs with a valid hostname are allowed")
 

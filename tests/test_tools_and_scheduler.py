@@ -88,6 +88,7 @@ async def stage3_session_maker() -> AsyncGenerator[
 async def test_tool_registry_schemas_validation_and_truncation() -> None:
     class _DemoArgs(BaseModel):
         query: str = Field(description="Query text")
+        title: str | None = Field(default=None, description="Optional item title")
 
     registry = ToolRegistry(max_result_chars=220)
 
@@ -97,7 +98,11 @@ async def test_tool_registry_schemas_validation_and_truncation() -> None:
     registry.register("demo", "Demo tool", _DemoArgs, _handler)
     schemas = registry.openai_schemas()
     assert schemas[0]["function"]["name"] == "demo"
-    assert "title" not in schemas[0]["function"]["parameters"]
+    params = schemas[0]["function"]["parameters"]
+    assert "title" not in params
+    assert "title" in params["properties"]
+    assert params["properties"]["title"]["type"] == "string"
+    assert "anyOf" not in params["properties"]["title"]
 
     bad = await registry.execute("demo", "{}", ToolContext(user_id=101))
     assert "validation_error" in bad

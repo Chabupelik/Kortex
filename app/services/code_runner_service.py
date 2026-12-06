@@ -21,15 +21,14 @@ def _build_preexec_fn(timeout_seconds: float) -> Callable[[], None] | None:
     def _limit_resources() -> None:
         import resource
 
-        resource.setrlimit(
-            resource.RLIMIT_AS,
-            (_SANDBOX_MEMORY_BYTES, _SANDBOX_MEMORY_BYTES),
-        )
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
-        resource.setrlimit(
-            resource.RLIMIT_FSIZE,
-            (_SANDBOX_FILE_BYTES, _SANDBOX_FILE_BYTES),
-        )
+        def _cap(res_id: int, limit: int) -> None:
+            _, hard = resource.getrlimit(res_id)
+            target = limit if hard == resource.RLIM_INFINITY else min(limit, hard)
+            resource.setrlimit(res_id, (target, hard))
+
+        _cap(resource.RLIMIT_AS, _SANDBOX_MEMORY_BYTES)
+        _cap(resource.RLIMIT_CPU, cpu_limit)
+        _cap(resource.RLIMIT_FSIZE, _SANDBOX_FILE_BYTES)
 
     return _limit_resources
 

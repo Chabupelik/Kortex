@@ -24,15 +24,34 @@ class ToolDefinition:
     handler: Callable[[ToolContext, Any], Awaitable[Any]]
 
 
-def _strip_schema_titles(node: Any) -> Any:
+def _clean_json_schema(node: Any, in_properties: bool = False) -> Any:
     if isinstance(node, dict):
-        return {
-            key: _strip_schema_titles(value)
-            for key, value in node.items()
-            if key != "title"
-        }
+        cleaned: dict[str, Any] = {}
+        for key, value in node.items():
+            if not in_properties and key == "title":
+                continue
+            if key == "properties" and isinstance(value, dict):
+                cleaned[key] = _clean_json_schema(value, in_properties=True)
+            else:
+                cleaned[key] = _clean_json_schema(value, in_properties=False)
+
+        if (
+            not in_properties
+            and "anyOf" in cleaned
+            and isinstance(cleaned["anyOf"], list)
+        ):
+            non_null = [
+                opt
+                for opt in cleaned["anyOf"]
+                if not (isinstance(opt, dict) and opt.get("type") == "null")
+            ]
+            if len(non_null) == 1 and isinstance(non_null[0], dict):
+                cleaned.pop("anyOf")
+                cleaned.update(non_null[0])
+        return cleaned
+
     if isinstance(node, list):
-        return [_strip_schema_titles(item) for item in node]
+        return [_clean_json_schema(item, in_properties=False) for item in node]
     return node
 
 
@@ -62,7 +81,7 @@ class ToolRegistry:
     def openai_schemas(self) -> list[dict[str, Any]]:
         schemas: list[dict[str, Any]] = []
         for tool in self._tools.values():
-            raw_params = _strip_schema_titles(tool.args_schema.model_json_schema())
+            raw_params = _clean_json_schema(tool.args_schema.model_json_schema())
             schemas.append(
                 {
                     "type": "function",

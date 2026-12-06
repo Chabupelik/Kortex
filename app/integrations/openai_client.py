@@ -49,10 +49,26 @@ class OpenAIClient:
             )
             for call in (message.tool_calls or [])
         ]
+        raw_message: dict[str, Any] = {"role": "assistant"}
+        if message.content is not None:
+            raw_message["content"] = message.content
+        if message.tool_calls:
+            raw_message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.function.name,
+                        "arguments": call.function.arguments,
+                    },
+                }
+                for call in message.tool_calls
+            ]
+
         return LLMCompletion(
             content=message.content,
             tool_calls=tool_calls,
-            raw_message=message.model_dump(exclude_none=True),
+            raw_message=raw_message,
         )
 
     async def transcribe_audio(
