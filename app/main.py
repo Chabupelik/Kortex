@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.db.database import async_session_maker, engine
-from app.db.redis_client import close_redis_client
 from app.embeddings.local import EmbeddingProviderProtocol, LocalEmbeddingService
 from app.integrations.openai_client import OpenAIClient
 from app.integrations.weather import WeatherIntegration
@@ -178,7 +177,6 @@ async def main() -> None:
         await forward_buffer.stop()
         if isinstance(openai_client, OpenAIClient):
             await openai_client.close()
-        await close_redis_client()
         await engine.dispose()
         await bot.session.close()
 

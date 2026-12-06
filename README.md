@@ -42,7 +42,7 @@
 * **Короткие транзакции БД:** сессии SQLAlchemy открываются только на чтение/запись и закрываются до HTTP-запросов к LLM, поиску или погоде, чтобы долгие сетевые вызовы не держали соединения PostgreSQL.
 * **Локальные эмбеддинги (`FastEmbed`):** векторизация (`intfloat/multilingual-e5-small`, 384 измерения) выполняется локально через ONNX Runtime в отдельном потоке (`asyncio.to_thread`), модель кэшируется в `./data/fastembed`.
 * **Ротация ключей API (`OpenAIClient`):** при передаче нескольких ключей через запятую в `OPENAI_API_KEY` используется sticky failover с per-key cooldown по заголовку `retry-after` (или `60` с при `429` и `3600` с при `401`/`403`) и `max_retries=0` на уровне SDK, чтобы не ждать паузу на исчерпанном ключе. Для корректного разделения квот на Groq ключи должны принадлежать **разным** организациям/аккаунтам.
-* **Состояние Redis и буферы в памяти:** в `docker-compose.yml` поднимается `Redis 7` (`kortex_redis`), а в `app/db/redis_client.py` есть клиент и закрытие на shutdown, однако текущей логикой он не используется — буфер пересланных сообщений (`ForwardBufferService`) и задачи `APScheduler` хранятся в RAM процесса (после рестарта контейнера неподтверждённые пересланные сообщения сбрасываются, а напоминания и задачи сохраняются в PostgreSQL).
+* **Буферы в памяти:** FSM-состояния (`MemoryStorage`), буфер пересланных сообщений (`ForwardBufferService`) и задачи `APScheduler` хранятся в RAM процесса бота; после рестарта контейнера неподтверждённые пересланные сообщения сбрасываются, а история диалога, память, напоминания и задачи сохраняются в PostgreSQL.
 
 ---
 
@@ -123,7 +123,7 @@
 .
 ├── app/
 │   ├── core/            # Конфигурация (Settings на pydantic-settings)
-│   ├── db/              # AsyncEngine / async_session_maker и клиент Redis
+│   ├── db/              # AsyncEngine и async_session_maker (PostgreSQL)
 │   ├── embeddings/      # LocalEmbeddingService (FastEmbed + регистрация кастомных E5)
 │   ├── integrations/    # OpenAIClient (failover ключей), WebIntegration, WeatherIntegration
 │   ├── keyboards/       # Inline-кнопки для пачек пересланных сообщений
@@ -138,7 +138,7 @@
 ├── migrations/          # Миграции Alembic (0001_initial_schema)
 ├── tests/               # Модульные и интеграционные тесты (моки + SQLite + проверка SQL)
 ├── .github/workflows/   # CI/CD: ruff + mypy + pytest → Docker build → SSH деплой → уведомление в TG
-├── docker-compose.yml   # Сервисы db (pgvector/pg16), redis (redis:7-alpine), bot
+├── docker-compose.yml   # Сервисы db (pgvector/pg16) и bot
 ├── Dockerfile           # Образ на python:3.12-slim
 ├── pyproject.toml       # Конфигурация ruff, mypy и pytest
 ├── requirements.txt     # Runtime-зависимости
@@ -197,7 +197,7 @@ docker compose up -d --build
 docker compose exec -T bot alembic upgrade head
 ```
 
-Кэш модели FastEmbed сохраняется в примонтированную директорию `./data` (`/app/data/fastembed`), данные PostgreSQL и Redis — в именованные volume `postgres_data` и `redis_data`. Порты БД и Redis наружу не пробрасываются.
+Кэш модели FastEmbed сохраняется в примонтированную директорию `./data` (`/app/data/fastembed`), данные PostgreSQL — в именованный volume `postgres_data`. Порт БД наружу не пробрасывается.
 
 ### 3. Локальная разработка и проверки
 

@@ -17,19 +17,6 @@ services:
       timeout: 5s
       retries: 10
 
-  redis:
-    image: redis:7-alpine
-    container_name: kortex_redis
-    restart: unless-stopped
-    command: redis-server --appendonly yes
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
   bot:
     build:
       context: .
@@ -39,7 +26,6 @@ services:
     env_file: .env
     environment:
       POSTGRES_HOST: db
-      REDIS_HOST: redis
       EMBEDDING_CACHE_DIR: /app/data/fastembed
       FASTEMBED_CACHE_PATH: /app/data/fastembed
       TZ: Europe/Moscow
@@ -48,9 +34,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      redis:
-        condition: service_healthy
 
 volumes:
   postgres_data:
-  redis_data:
