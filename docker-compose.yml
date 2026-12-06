@@ -40,6 +40,8 @@ services:
     environment:
       POSTGRES_HOST: db
       REDIS_HOST: redis
+      EMBEDDING_CACHE_DIR: /app/data/fastembed
+      FASTEMBED_CACHE_PATH: /app/data/fastembed
       TZ: Europe/Moscow
     volumes:
       - ./data:/app/data

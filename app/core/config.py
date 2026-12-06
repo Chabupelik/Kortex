@@ -24,7 +24,11 @@ class Settings(BaseSettings):
     openai_base_url: str | None = None
     openai_model: str = "gpt-4o-mini"
     openai_whisper_model: str = "whisper-1"
-    openai_embedding_model: str = "text-embedding-3-small"
+
+    # Local Embeddings (FastEmbed / ONNX)
+    embedding_model: str = "intfloat/multilingual-e5-small"
+    embedding_dim: int = 384
+    embedding_cache_dir: str = "data/fastembed"
 
     # PostgreSQL
     postgres_user: str = "kortex"

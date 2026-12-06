@@ -39,3 +39,4 @@ README.md
 # Tests & local data
 tests/
 data/
+.fastembed_cache/

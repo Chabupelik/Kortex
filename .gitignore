@@ -25,6 +25,7 @@ htmlcov/
 
 # Local data & databases
 /data/
+.fastembed_cache/
 backups/
 *.db
 *.sqlite
