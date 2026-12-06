@@ -201,7 +201,7 @@ async def test_routers_commands_and_chat() -> None:
 
 def _make_bad_request(message: str) -> BadRequestError:
     req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
-    resp = httpx.Response(400, request=req, json={"error": {"message": message}})
+    resp: Any = httpx.Response(400, request=req, json={"error": {"message": message}})
     return BadRequestError(message, response=resp, body={"error": {"message": message}})
 
 
