@@ -9,6 +9,7 @@ from datetime import datetime, tzinfo
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from openai import BadRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.chat_message_repo import ChatMessageRepository
@@ -28,6 +29,73 @@ _WEEKDAYS_RU = (
     "суббота",
     "воскресенье",
 )
+
+_TOOL_VALIDATION_MARKERS = (
+    "tool call validation",
+    "tool_use_failed",
+    "not in request.tools",
+    "failed to call a function",
+)
+
+
+def _is_tool_validation_error(exc: BadRequestError) -> bool:
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and err.get("code") == "tool_use_failed":
+            return True
+    text = f"{exc} {body or ''}".lower()
+    return any(marker in text for marker in _TOOL_VALIDATION_MARKERS)
+
+
+def _extract_tool_names(tool_schemas: list[dict[str, Any]]) -> list[str]:
+    names: list[str] = []
+    for schema in tool_schemas:
+        fn = schema.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            names.append(fn["name"])
+    return names
+
+
+def _with_system_suffix(
+    messages: list[dict[str, Any]],
+    suffix: str,
+) -> list[dict[str, Any]]:
+    updated = [dict(msg) for msg in messages]
+    if updated and updated[0].get("role") == "system":
+        base = str(updated[0].get("content") or "")
+        updated[0]["content"] = f"{base}\n\n{suffix}" if base else suffix
+    else:
+        updated.insert(0, {"role": "system", "content": suffix})
+    return updated
+
+
+def _messages_without_tool_roles(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    clean: list[dict[str, Any]] = []
+    tool_outputs: list[str] = []
+    for msg in messages:
+        role = msg.get("role")
+        if role == "tool":
+            content = str(msg.get("content") or "").strip()
+            if content:
+                tool_outputs.append(content)
+            continue
+        if role == "assistant" and msg.get("tool_calls"):
+            text = str(msg.get("content") or "").strip()
+            if text:
+                clean.append({"role": "assistant", "content": text})
+            continue
+        clean.append(dict(msg))
+
+    if tool_outputs:
+        summary = "\n".join(tool_outputs)
+        return _with_system_suffix(
+            clean,
+            f"[Результаты уже выполненных инструментов]:\n{summary}",
+        )
+    return clean
 
 
 class LLMClientProtocol(Protocol):
@@ -133,19 +201,27 @@ class AssistantService:
             ),
             (
                 "Личная память о пользователе: обязательно вызывай save_memory, "
-                "когда пользователь сообщает факты о себе, имени, возрасте, ДР, "
+                "когда пользователь сообщает новые факты о себе, имени, возрасте, ДР, "
                 "близких, привычках, предпочтениях, проектах или просит запомнить. "
-                "НИКОГДА не отвечай «Запомнил», не вызвав save_memory! Если вопрос "
-                "касается прошлых фактов о пользователе и их нет ниже — обязательно "
+                "При сохранении исправляй очевидные опечатки клавиатуры в словах и именах "
+                "(дубли букв, случайный регистр) и разворачивай сокращения в полные слова, "
+                "если это не логин, ник или код. НИКОГДА не отвечай «Запомнил», не вызвав "
+                "save_memory или update_memory! Если пользователь исправляет факт, "
+                "просит забыть или ты видишь устаревшую/ошибочную запись — меняй её "
+                "через update_memory или удаляй через delete_memory (используй #id из "
+                "блока памяти ниже или сначала найди через search_memory), не плодя "
+                "дубликаты. Если вопрос касается прошлых фактов и их нет ниже — "
                 "вызови search_memory. Не дублируй в память задачи и напоминания."
             ),
             (
                 "Инструменты и запрет на выдумки: НИКОГДА не угадывай из головы "
-                "погоду (всегда вызывай get_weather), свежие новости/версии (всегда "
-                "web_search), содержимое URL (всегда fetch_url), арифметику, даты/"
-                "дни недели на другие годы и парсинг (всегда run_python). В потоке "
-                "мыслей разбивай сущности по save_memory, manage_tasks, set_reminder. "
-                "Даты для тулов передавай в ISO 8601."
+                "погоду (get_weather), свежие новости/версии (web_search), содержимое "
+                "URL (fetch_url), арифметику, даты/дни недели на другие годы и "
+                "парсинг (run_python). Вызывай СТРОГО только точные имена инструментов "
+                "из переданного списка tools (например search_memory, save_memory, "
+                "update_memory, delete_memory, web_search) — никогда не выдумывай свои "
+                "имена функций. В потоке мыслей разбивай сущности по save_memory, "
+                "manage_tasks, set_reminder. Даты для тулов передавай в ISO 8601."
             ),
             (
                 f"Сейчас ({self._timezone_name}): "
@@ -338,9 +414,9 @@ class AssistantService:
 
         tool_calls_used = 0
         for _ in range(self._max_tool_iterations):
-            completion = await self._llm.chat_completion(
+            completion = await self._chat_with_tool_recovery(
                 messages=messages,
-                tools=tool_schemas,
+                tool_schemas=tool_schemas,
                 model_override=model_override,
             )
             if not completion.tool_calls:
@@ -505,6 +581,63 @@ class AssistantService:
             user_context=user_context,
             extra_context=combined_extra,
         )
+
+    async def _chat_with_tool_recovery(
+        self,
+        messages: list[dict[str, Any]],
+        tool_schemas: list[dict[str, Any]] | None,
+        model_override: str | None,
+    ) -> LLMCompletion:
+        try:
+            return await self._llm.chat_completion(
+                messages=messages,
+                tools=tool_schemas,
+                model_override=model_override,
+            )
+        except BadRequestError as exc:
+            if not tool_schemas or not _is_tool_validation_error(exc):
+                raise
+
+            logger.warning(
+                "LLM tool call validation failed (%s), retrying with explicit tool list",
+                exc,
+            )
+            allowed = ", ".join(_extract_tool_names(tool_schemas))
+            retry_messages = _with_system_suffix(
+                messages,
+                (
+                    f"[СИСТЕМНАЯ ПОПРАВКА]: Предыдущий вызов инструмента отклонён ({exc}). "
+                    f"Вызывай СТРОГО точное имя из списка: {allowed} с валидным JSON "
+                    "по схеме, либо ответь текстом без вызова инструментов."
+                ),
+            )
+            try:
+                return await self._llm.chat_completion(
+                    messages=retry_messages,
+                    tools=tool_schemas,
+                    model_override=model_override,
+                )
+            except BadRequestError as exc2:
+                if not _is_tool_validation_error(exc2):
+                    raise
+
+                logger.warning(
+                    "LLM tool call validation failed twice (%s), falling back without tools",
+                    exc2,
+                )
+                plain_messages = _with_system_suffix(
+                    _messages_without_tool_roles(messages),
+                    (
+                        "[СИСТЕМНАЯ ПОПРАВКА]: Инструменты в этом шаге отключены. "
+                        "Ответь пользователю текстом на основе доступных данных или "
+                        "честно сообщи, если сведений недостаточно."
+                    ),
+                )
+                return await self._llm.chat_completion(
+                    messages=plain_messages,
+                    tools=None,
+                    model_override=model_override,
+                )
 
     async def clear_history(
         self,

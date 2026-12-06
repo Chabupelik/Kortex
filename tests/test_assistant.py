@@ -5,14 +5,19 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
+import pytest
 from aiogram import Bot, types
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
+from openai import BadRequestError
+from pydantic import BaseModel, Field
 
 from app.routers.chat import handle_text_message, handle_voice_message
 from app.routers.common import help_command, start_command
 from app.schemas.assistant import LLMCompletion, ToolCallInfo, UserContext
 from app.services.assistant_service import AssistantService
+from app.tools.registry import ToolContext, ToolRegistry
 from app.utils.telegram import answer_long, markdown_to_telegram_html, split_message
 
 
@@ -192,3 +197,130 @@ async def test_routers_commands_and_chat() -> None:
     sent_text = voice_msg.answer.await_args.args[0]
     assert "🎙 напомни проверить сервер" in sent_text
     assert "Принял голосовое." in sent_text
+
+
+def _make_bad_request(message: str) -> BadRequestError:
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp = httpx.Response(400, request=req, json={"error": {"message": message}})
+    return BadRequestError(message, response=resp, body={"error": {"message": message}})
+
+
+class _BadRequestLLMClient:
+    def __init__(self, outcomes: list[LLMCompletion | Exception]) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[dict[str, Any]] = []
+
+    async def chat_completion(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 0.3,
+        model_override: str | None = None,
+    ) -> LLMCompletion:
+        self.calls.append({"messages": messages, "tools": tools})
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    async def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        filename: str = "voice.ogg",
+        language: str = "ru",
+    ) -> str:
+        return ""
+
+
+async def test_assistant_recovers_from_tool_validation_bad_request() -> None:
+    class _SearchArgs(BaseModel):
+        query: str = Field(description="Query")
+
+    registry = ToolRegistry()
+
+    async def _search_handler(ctx: ToolContext, args: _SearchArgs) -> dict[str, Any]:
+        _ = ctx
+        return {"found": f"ДР 23 октября ({args.query})"}
+
+    registry.register("search_memory", "Search memory", _SearchArgs, _search_handler)
+
+    err = _make_bad_request(
+        "tool call validation failed: attempted to call tool 'search_query' which was not in request.tools"
+    )
+    llm_retry = _BadRequestLLMClient(
+        [
+            err,
+            LLMCompletion(
+                tool_calls=[
+                    ToolCallInfo(
+                        id="c1",
+                        name="search_memory",
+                        arguments='{"query": "день рождения"}',
+                    )
+                ],
+                raw_message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {
+                                "name": "search_memory",
+                                "arguments": '{"query": "день рождения"}',
+                            },
+                        }
+                    ],
+                },
+            ),
+            LLMCompletion(content="У тебя ДР 23 октября."),
+        ]
+    )
+    assistant = AssistantService(llm_retry, tool_registry=registry)
+    reply = await assistant.generate_reply("Когда у меня др?", user_id=101)
+    assert reply.text == "У тебя ДР 23 октября."
+    assert reply.tool_calls_used == 1
+    assert "search_memory" in llm_retry.calls[1]["messages"][0]["content"]
+
+    llm_fallback = _BadRequestLLMClient(
+        [
+            LLMCompletion(
+                tool_calls=[
+                    ToolCallInfo(
+                        id="c1",
+                        name="search_memory",
+                        arguments='{"query": "др"}',
+                    )
+                ],
+                raw_message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {
+                                "name": "search_memory",
+                                "arguments": '{"query": "др"}',
+                            },
+                        }
+                    ],
+                },
+            ),
+            err,
+            err,
+            LLMCompletion(content="Отвечаю без инструментов: ДР 23 октября."),
+        ]
+    )
+    assistant_fb = AssistantService(llm_fallback, tool_registry=registry)
+    fb_reply = await assistant_fb.generate_reply("Когда у меня др?", user_id=101)
+    assert "Отвечаю без инструментов" in fb_reply.text
+    last_call = llm_fallback.calls[-1]
+    assert last_call["tools"] is None
+    assert all(m["role"] != "tool" for m in last_call["messages"])
+    assert "ДР 23 октября" in last_call["messages"][0]["content"]
+
+    llm_non_tool = _BadRequestLLMClient([_make_bad_request("invalid image payload")])
+    assistant_err = AssistantService(llm_non_tool, tool_registry=registry)
+    with pytest.raises(BadRequestError):
+        await assistant_err.generate_reply("Привет", user_id=101)

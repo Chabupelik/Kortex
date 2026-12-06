@@ -132,13 +132,48 @@ class MemoryService:
         lines: list[str] = []
         total = 0
         for hit in hits:
-            meta = ", ".join(p for p in (hit.category, hit.created_at) if p)
+            meta = ", ".join(
+                p for p in (f"#{hit.id}", hit.category, hit.created_at) if p
+            )
             line = f"- [{meta}] {hit.content}" if meta else f"- {hit.content}"
             if total + len(line) > max_chars:
                 break
             lines.append(line)
             total += len(line)
         return "\n".join(lines)
+
+    async def update_memory(
+        self,
+        user_id: int,
+        memory_id: int,
+        content: str,
+        category: str | None = None,
+        tags: list[str] | None = None,
+    ) -> Memory | None:
+        cleaned = content.strip()
+        if not cleaned:
+            raise ValueError("Memory content cannot be empty")
+
+        clean_category = (
+            (category.strip()[:64] or "general") if category is not None else None
+        )
+        clean_tags = (
+            [t.strip()[:64] for t in tags if t.strip()] if tags is not None else None
+        )
+        vector = await self._embedder.embed_passage(cleaned)
+
+        async with self._session_maker() as session:
+            repo = MemoryRepository(session)
+            entry = await repo.update_memory(
+                user_id=user_id,
+                memory_id=memory_id,
+                content=cleaned,
+                embedding=vector,
+                category=clean_category,
+                tags=clean_tags,
+            )
+            await session.commit()
+            return entry
 
     async def delete_memory(self, user_id: int, memory_id: int) -> bool:
         async with self._session_maker() as session:

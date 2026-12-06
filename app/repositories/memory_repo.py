@@ -29,7 +29,7 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
 
 def _build_or_tsquery(query_text: str) -> str:
     tokens = [re.sub(r"[^\w]", "", t.lower()) for t in query_text.split()]
-    unique_terms = list(dict.fromkeys(t for t in tokens if len(t) >= 3))[:12]
+    unique_terms = list(dict.fromkeys(t for t in tokens if len(t) >= 2))[:12]
     return " | ".join(unique_terms)
 
 
@@ -71,6 +71,33 @@ class MemoryRepository(BaseRepository[Memory]):
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def update_memory(
+        self,
+        user_id: int,
+        memory_id: int,
+        content: str,
+        embedding: list[float],
+        category: str | None = None,
+        tags: list[str] | None = None,
+    ) -> Memory | None:
+        stmt = select(Memory).where(
+            Memory.id == memory_id,
+            Memory.user_id == user_id,
+        )
+        result = await self.session.execute(stmt)
+        entry = result.scalar_one_or_none()
+        if entry is None:
+            return None
+
+        entry.content = content
+        entry.embedding = embedding
+        if category is not None:
+            entry.category = category
+        if tags is not None:
+            entry.tags = tags
+        await self.flush()
+        return entry
 
     async def delete_memory(self, user_id: int, memory_id: int) -> bool:
         stmt = delete(Memory).where(

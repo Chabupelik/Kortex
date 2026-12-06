@@ -34,7 +34,7 @@ def test_dispatcher_bootstrap(test_settings: Settings) -> None:
     assert "weather_integration" in dp.workflow_data
     assert "code_runner" in dp.workflow_data
     assert "tool_registry" in dp.workflow_data
-    assert len(dp["tool_registry"].openai_schemas()) == 9
+    assert len(dp["tool_registry"].openai_schemas()) == 11
     assert [r.name for r in dp.sub_routers] == [
         "common_commands",
         "callbacks",

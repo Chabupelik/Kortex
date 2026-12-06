@@ -148,7 +148,7 @@ async def test_memory_service_save_hybrid_search_and_auto_rag(
 
     await memory_svc.save_memory(
         user_id=101,
-        content="Максиму 18 лет, ДР 23 октября; девушка Аня, 18 лет, ДР 25 апреля",
+        content="Максиму 18 лет, день рождения 23 октября; девушка Аня, 18 лет, ДР 25 апреля",
         category="personal",
         tags=["максим", "аня"],
     )
@@ -158,6 +158,62 @@ async def test_memory_service_save_hybrid_search_and_auto_rag(
     )
     assert "Аня" in personal_rag
     assert "18" in personal_rag
+    assert "[#" in personal_rag
+
+
+async def test_memory_update_and_delete_tools(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    embedder = _DeterministicEmbedder()
+    memory_svc = MemoryService(stage3_session_maker, embedder)
+    registry = ToolRegistry()
+    register_memory_tools(registry, memory_svc)
+
+    saved_raw = await registry.execute(
+        "save_memory",
+        json.dumps(
+            {
+                "content": "Девушка АняЯ, 18 лет",
+                "category": "personal",
+                "tags": ["аня"],
+            }
+        ),
+        ToolContext(user_id=101),
+    )
+    mem_id = json.loads(saved_raw)["id"]
+
+    updated_raw = await registry.execute(
+        "update_memory",
+        json.dumps(
+            {
+                "memory_id": mem_id,
+                "content": "Девушка Аня, 18 лет, день рождения 25 апреля",
+            }
+        ),
+        ToolContext(user_id=101),
+    )
+    updated = json.loads(updated_raw)
+    assert updated["status"] == "updated"
+    assert "Аня," in updated["content"]
+
+    hits = await memory_svc.search_memories(user_id=101, query="девушка")
+    assert len(hits) == 1
+    assert hits[0].id == mem_id
+    assert "25 апреля" in hits[0].content
+
+    deleted_raw = await registry.execute(
+        "delete_memory",
+        json.dumps({"memory_id": mem_id}),
+        ToolContext(user_id=101),
+    )
+    assert json.loads(deleted_raw)["status"] == "deleted"
+
+    missing_raw = await registry.execute(
+        "update_memory",
+        json.dumps({"memory_id": mem_id, "content": "Нет записи"}),
+        ToolContext(user_id=101),
+    )
+    assert json.loads(missing_raw)["status"] == "not_found"
 
 
 def test_local_embedding_registers_custom_e5_model(tmp_path: Any) -> None:
@@ -249,7 +305,7 @@ async def test_brain_dump_tool_calling_and_commands(
     assert reply.tool_calls_used == 3
     assert "Всё разложил" in reply.text
     assert llm.calls[0]["tools"] is not None
-    assert len(llm.calls[0]["tools"]) == 5
+    assert len(llm.calls[0]["tools"]) == 7
 
     tasks = await task_svc.list_tasks(101)
     assert len(tasks) == 1

@@ -19,6 +19,17 @@ class SearchMemoryArgs(BaseModel):
     limit: int = Field(default=5, ge=1, le=10, description="Max matches")
 
 
+class UpdateMemoryArgs(BaseModel):
+    memory_id: int = Field(description="ID of existing memory to update")
+    content: str = Field(description="Corrected or updated fact text")
+    category: str | None = Field(default=None, description="Optional updated category")
+    tags: list[str] | None = Field(default=None, description="Optional updated tags")
+
+
+class DeleteMemoryArgs(BaseModel):
+    memory_id: int = Field(description="ID of memory to delete")
+
+
 def register_memory_tools(
     registry: ToolRegistry,
     memory_service: MemoryService,
@@ -64,12 +75,44 @@ def register_memory_tools(
             ],
         }
 
+    async def _update_memory(
+        ctx: ToolContext,
+        args: UpdateMemoryArgs,
+    ) -> dict[str, Any]:
+        entry = await memory_service.update_memory(
+            user_id=ctx.user_id,
+            memory_id=args.memory_id,
+            content=args.content,
+            category=args.category,
+            tags=args.tags,
+        )
+        if entry is None:
+            return {"status": "not_found", "id": args.memory_id}
+        return {
+            "status": "updated",
+            "id": entry.id,
+            "content": entry.content,
+            "category": entry.category,
+            "tags": entry.tags,
+        }
+
+    async def _delete_memory(
+        ctx: ToolContext,
+        args: DeleteMemoryArgs,
+    ) -> dict[str, Any]:
+        deleted = await memory_service.delete_memory(
+            user_id=ctx.user_id,
+            memory_id=args.memory_id,
+        )
+        return {"status": "deleted" if deleted else "not_found", "id": args.memory_id}
+
     registry.register(
         name="save_memory",
         description=(
-            "Always save personal facts, user habits, preferences, setup, projects, "
-            "code snippets, or ideas via this tool. Never store tasks, reminders, or "
-            "trivial questions."
+            "Save new personal facts, user habits, preferences, setup, projects, "
+            "code snippets, or ideas. Clean obvious keyboard typos in names/words "
+            "and write full terms instead of shorthand when saving. To fix or replace "
+            "an existing memory, prefer update_memory instead of duplicating."
         ),
         args_schema=SaveMemoryArgs,
         handler=_save_memory,
@@ -79,4 +122,19 @@ def register_memory_tools(
         description="Search saved notes, facts, and project context in long-term memory.",
         args_schema=SearchMemoryArgs,
         handler=_search_memory,
+    )
+    registry.register(
+        name="update_memory",
+        description=(
+            "Update an existing long-term memory entry by ID when fixing a typo, "
+            "correcting an error, or refreshing an outdated fact."
+        ),
+        args_schema=UpdateMemoryArgs,
+        handler=_update_memory,
+    )
+    registry.register(
+        name="delete_memory",
+        description="Delete an obsolete, wrong, or duplicate memory entry by ID.",
+        args_schema=DeleteMemoryArgs,
+        handler=_delete_memory,
     )
