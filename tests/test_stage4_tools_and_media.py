@@ -333,6 +333,26 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
     assert full["hourly_next_24h"][0]["time"] == "17:00"
     assert full["hourly_next_24h"][1]["time"] == "20:00"
     assert "Москва" in brief
+
+    geo_latin = MagicMock()
+    geo_latin.raise_for_status = MagicMock()
+    geo_latin.json.return_value = {
+        "results": [
+            {
+                "name": "Kazan’",
+                "country": "Россия",
+                "latitude": 55.79,
+                "longitude": 49.12,
+            }
+        ]
+    }
+    mock_client.get = AsyncMock(side_effect=[geo_latin, forecast_resp])
+    weather_ru = WeatherIntegration(
+        default_city="Казань", timezone_name="Europe/Moscow"
+    )
+    with patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client):
+        _, resolved_city = await weather_ru.get_brief_today_with_city()
+    assert resolved_city == "Казань"
     assert "-2.5°C" in brief
     assert "небольшой снег" in brief
 

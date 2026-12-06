@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import httpx
 
 logger = logging.getLogger(__name__)
+_CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
 
 
 _GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
@@ -160,9 +162,11 @@ class WeatherIntegration:
                 }
             )
 
-        display_city = (
-            str(loc.get("name") or target_city).strip(" \t\r\n'’\"") or target_city
-        )
+        raw_loc_name = str(loc.get("name") or target_city).strip(" \t\r\n'’\"")
+        if _CYRILLIC_RE.search(target_city) and not _CYRILLIC_RE.search(raw_loc_name):
+            display_city = target_city
+        else:
+            display_city = raw_loc_name or target_city
         return {
             "status": "ok",
             "city": display_city,
