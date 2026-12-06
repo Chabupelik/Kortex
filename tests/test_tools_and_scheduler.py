@@ -5,13 +5,14 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiogram import Bot, types
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.embeddings.local import LocalEmbeddingService
 from app.models import Base
 from app.routers.common import reminders_command, tasks_command
 from app.schemas.assistant import LLMCompletion, ToolCallInfo
@@ -142,9 +143,7 @@ async def test_memory_service_save_hybrid_search_and_auto_rag(
     assert len(hits) >= 1
     assert "2053" in hits[0].content
 
-    rag_block = await memory_svc.format_context_memories(
-        user_id=101, query="порт VPS", min_score=0.3
-    )
+    rag_block = await memory_svc.format_context_memories(user_id=101, query="порт VPS")
     assert "2053" in rag_block
 
     await memory_svc.save_memory(
@@ -159,6 +158,25 @@ async def test_memory_service_save_hybrid_search_and_auto_rag(
     )
     assert "Аня" in personal_rag
     assert "18" in personal_rag
+
+
+def test_local_embedding_registers_custom_e5_model(tmp_path: Any) -> None:
+    svc = LocalEmbeddingService(
+        model_name="intfloat/multilingual-e5-small",
+        cache_dir=str(tmp_path),
+        dim=384,
+    )
+    with (
+        patch("fastembed.TextEmbedding.list_supported_models", return_value=[]),
+        patch("fastembed.TextEmbedding.add_custom_model") as mock_add,
+        patch("fastembed.TextEmbedding.__init__", return_value=None) as mock_init,
+    ):
+        svc._get_model()
+
+    mock_add.assert_called_once()
+    assert mock_add.call_args.kwargs["model"] == "intfloat/multilingual-e5-small"
+    assert mock_add.call_args.kwargs["dim"] == 384
+    mock_init.assert_called_once()
 
 
 async def test_brain_dump_tool_calling_and_commands(

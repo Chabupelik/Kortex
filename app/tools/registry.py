@@ -123,7 +123,11 @@ class ToolRegistry:
             logger.exception("Tool '%s' execution failed", name)
             return self._truncate(
                 json.dumps(
-                    {"status": "error", "error": str(exc)},
+                    {
+                        "status": "error",
+                        "retryable": False,
+                        "error": f"System error (do not retry this tool in this turn): {exc}",
+                    },
                     ensure_ascii=False,
                 )
             )

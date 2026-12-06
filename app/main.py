@@ -51,6 +51,7 @@ def create_container(
     embedding_service: EmbeddingProviderProtocol = embedder or LocalEmbeddingService(
         model_name=cfg.embedding_model,
         cache_dir=cfg.embedding_cache_dir,
+        dim=cfg.embedding_dim,
     )
 
     memory_service = MemoryService(session_maker=maker, embedder=embedding_service)

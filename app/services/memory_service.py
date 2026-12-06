@@ -110,7 +110,7 @@ class MemoryService:
         user_id: int,
         query: str,
         limit: int = 5,
-        min_score: float = 0.30,
+        min_score: float = 0.81,
         max_chars: int = 1000,
     ) -> str:
         if len(query.strip()) < 4:
