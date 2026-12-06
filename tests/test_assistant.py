@@ -11,7 +11,7 @@ from aiogram.exceptions import TelegramBadRequest
 
 from app.routers.chat import handle_text_message, handle_voice_message
 from app.routers.common import help_command, start_command
-from app.schemas.assistant import LLMCompletion, ToolCallInfo
+from app.schemas.assistant import LLMCompletion, ToolCallInfo, UserContext
 from app.services.assistant_service import AssistantService
 from app.utils.telegram import answer_long, markdown_to_telegram_html, split_message
 
@@ -46,18 +46,37 @@ class FakeLLMClient:
 
 async def test_assistant_service_text_and_voice() -> None:
     fake_llm = FakeLLMClient()
-    service = AssistantService(fake_llm, timezone_name="Europe/Moscow")
+    service = AssistantService(
+        fake_llm,
+        timezone_name="Europe/Moscow",
+        default_city="Санкт-Петербург",
+    )
+    user_ctx = UserContext(
+        user_id=101,
+        full_name="Максим",
+        username="chabupelik",
+        language_code="ru",
+        chat_type="private",
+    )
 
-    reply = await service.generate_reply("Привет")
+    reply = await service.generate_reply("Привет", user_context=user_ctx)
     assert reply.text == "Привет! Чем помочь?"
     assert reply.tool_calls_used == 0
-    assert "Europe/Moscow" in fake_llm.calls[0][0]["content"]
+    system_prompt = fake_llm.calls[0][0]["content"]
+    assert "Europe/Moscow" in system_prompt
+    assert "Санкт-Петербург" in system_prompt
+    assert "Максим, @chabupelik, tg_id=101, lang=ru" in system_prompt
+    assert "загружено 0 из макс. 12" in system_prompt
     assert fake_llm.calls[0][1]["content"] == "Привет"
 
     fake_llm.completions = [LLMCompletion(content="Записал задачу.")]
-    voice_reply = await service.handle_voice(b"fake-ogg-bytes")
+    voice_reply = await service.handle_voice(
+        b"fake-ogg-bytes",
+        user_context=user_ctx,
+    )
     assert voice_reply.transcribed_text == "напомни проверить сервер"
     assert voice_reply.text == "Записал задачу."
+    assert "голосовое сообщение" in fake_llm.calls[1][0]["content"]
 
 
 async def test_assistant_service_tool_loop_limit() -> None:
@@ -124,7 +143,14 @@ async def test_routers_commands_and_chat() -> None:
 
     msg = MagicMock(spec=types.Message)
     msg.answer = AsyncMock()
-    msg.from_user = SimpleNamespace(id=101)
+    msg.from_user = SimpleNamespace(
+        id=101,
+        full_name="Максим",
+        username="chabupelik",
+        language_code="ru",
+    )
+    msg.chat = SimpleNamespace(type="private")
+    msg.reply_to_message = SimpleNamespace(text="Старое сообщение", caption=None)
     msg.text = "Привет"
     msg.voice = None
 
@@ -139,6 +165,11 @@ async def test_routers_commands_and_chat() -> None:
     msg.answer.assert_awaited_once_with(
         "Привет! Чем помочь?", parse_mode=ParseMode.HTML
     )
+    sent_system = fake_llm.calls[0][0]["content"]
+    sent_user = fake_llm.calls[0][1]["content"]
+    assert "Максим" in sent_system
+    assert "Старое сообщение" in sent_user
+    assert "Привет" in sent_user
 
     # Voice handler
     fake_llm.completions = [LLMCompletion(content="Принял голосовое.")]

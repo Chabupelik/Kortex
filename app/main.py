@@ -32,6 +32,7 @@ def create_container(
     assistant_service = AssistantService(
         llm_client=llm_client,
         timezone_name=cfg.timezone,
+        default_city=cfg.default_city,
         history_limit=cfg.dialog_history_limit,
         history_max_chars=cfg.dialog_history_max_chars,
     )
