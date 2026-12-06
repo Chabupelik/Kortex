@@ -85,7 +85,7 @@
 
 ### Напоминания, задачи и утренний брифинг
 * **Напоминания (`ReminderService` + `SchedulerService`):** относительные задержки (`delay_minutes`) вычисляются напрямую в Python от текущего момента в `TIMEZONE`, поддерживаются `run_at` (ISO 8601) и 5-польный `repeat_cron` (`APScheduler CronTrigger.from_crontab`). Поллер проверяет наступившие напоминания каждые `REMINDER_POLL_SECONDS` (`15` с).
-* **Утренний брифинг (`BriefingService` + `send_morning_digest`):** запускается по `MORNING_DIGEST_CRON` (по умолчанию `0 8 * * *` в `TIMEZONE`) и доступен вручную через `/briefing` (или `/digest`); собирает погоду на сегодня, напоминания за день, до 10 открытых задач и структурированную новостную сводку через LLM с RSS-fallback (🌍 Мир: Коммерсантъ/DW/BBC, 🇷🇺 Россия: Коммерсантъ/РБК/Интерфакс/ТАСС, 📍 `DEFAULT_CITY`: локальные RSS из `CITY_RSS_URLS` + Google News RSS / поиск).
+* **Утренний брифинг (`BriefingService` + `NewspaperRenderer` + `send_morning_digest`):** запускается по `MORNING_DIGEST_CRON` (по умолчанию `0 8 * * *` в `TIMEZONE`) и доступен вручную через `/briefing` (или `/digest`). Собирает погоду, напоминания, задачи и свежие новости (🌍 Мир: Коммерсантъ/DW/BBC, 🇷🇺 Россия: Коммерсантъ/РБК/Интерфакс/ТАСС, 📍 `DEFAULT_CITY`: локальные RSS из `CITY_RSS_URLS` + Google News RSS), дозагружает полные тексты статей и фото (`enclosure` / `og:image`), делает плотные выжимки через LLM без ссылок-заглушек и рендерит через `Pillow` в 3-страничный альбом цифровой газеты `Kortex Daily` (с fallback на HTML-текст).
 
 ### Голос, фото, документы и пересланные сообщения
 * **Голос:** расшифровка через Whisper (`OPENAI_WHISPER_MODEL`), далее сообщение уходит в обычный диалог с учётом возможных опечаток распознавания.
@@ -113,7 +113,7 @@
 | **Эмбеддинги и векторка** | `fastembed>=0.5.0` (ONNX Runtime, `intfloat/multilingual-e5-small`), `pgvector>=0.3.0` |
 | **БД и миграции** | PostgreSQL 16 (`pgvector/pgvector:pg16`), SQLAlchemy 2.0 (Async), `asyncpg`, Alembic |
 | **Планировщик и сеть** | `APScheduler` (`AsyncIOScheduler`), `httpx`, `ddgs`, `trafilatura` |
-| **Документы** | `pypdf`, `python-docx`, `openpyxl`, stdlib `zipfile` + `xml.etree.ElementTree` (`.pptx`) |
+| **Документы и графика** | `pypdf`, `python-docx`, `openpyxl`, `Pillow` (генерация газеты брифинга), stdlib `zipfile` + `xml.etree.ElementTree` (`.pptx`) |
 | **Инфраструктура и QA** | Docker, Docker Compose, GitHub Actions, `ruff`, `mypy`, `pytest`, `pytest-asyncio`, `aiosqlite` |
 
 ---
@@ -133,7 +133,7 @@
 │   ├── repositories/    # Доступ к БД + гибридный поиск (PostgreSQL FTS+Vector / SQLite fallback)
 │   ├── routers/         # Хендлеры команд (/start, /briefing, /tasks, /reminders, /clear), чата и callback
 │   ├── schemas/         # DTO и схемы ответа ассистента
-│   ├── services/        # AssistantService (+ Intent Router), Briefing/Memory/Task/Reminder/Scheduler/Sandbox/ForwardBuffer
+│   ├── services/        # AssistantService (+ Intent Router), Briefing/NewspaperRenderer/Memory/Task/Reminder/Scheduler/Sandbox/ForwardBuffer
 │   ├── tools/           # ToolRegistry и регистрация 12 инструментов по 5 доменам
 │   └── utils/           # Парсеры документов, Markdown -> Telegram HTML, конвертация таймзон
 ├── migrations/          # Миграции Alembic (0001_initial_schema)

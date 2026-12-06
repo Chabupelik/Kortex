@@ -5,17 +5,44 @@ import html
 import json
 import logging
 import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.integrations.weather import WeatherIntegration
-from app.integrations.web import WebIntegration, _parse_published_at
+from app.integrations.web import (
+    WebIntegration,
+    _normalize_title_key,
+    _parse_published_at,
+)
 from app.services.assistant_service import LLMClientProtocol
+from app.services.newspaper_renderer import (
+    NewsCardItem,
+    NewspaperIssueData,
+    NewspaperRenderer,
+    WeatherSummaryData,
+)
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class SharedBriefingContext:
+    weather_line: str = ""
+    weather_data: WeatherSummaryData | None = None
+    city_name: str = ""
+    news_sections: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    images: dict[str, bytes] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class BriefingPackage:
+    pages: list[tuple[str, bytes]]
+    html_fallback: str
+    caption: str | None = None
 
 
 def _parse_digest_json(raw_text: str) -> dict[str, list[dict[str, Any]]] | None:
@@ -41,6 +68,33 @@ def _parse_digest_json(raw_text: str) -> dict[str, list[dict[str, Any]]] | None:
     return parsed
 
 
+def _weather_to_summary(data: dict[str, Any]) -> WeatherSummaryData | None:
+    if data.get("status") != "ok":
+        return None
+    cur = data.get("current") or {}
+    daily = data.get("daily") or []
+    day_range = ""
+    precip = ""
+    if daily:
+        today = daily[0]
+        t_min = today.get("temp_min_c")
+        t_max = today.get("temp_max_c")
+        if t_min is not None and t_max is not None:
+            day_range = f"{t_min}…{t_max}"
+        if today.get("precip_prob_pct") is not None:
+            precip = str(today["precip_prob_pct"])
+
+    return WeatherSummaryData(
+        city=str(data.get("city") or ""),
+        temp_c=str(cur.get("temp_c", "")),
+        feels_like_c=str(cur.get("feels_like_c", "")),
+        condition=str(cur.get("condition") or ""),
+        wind_ms=str(cur.get("wind_ms", "")),
+        day_range_c=day_range,
+        precip_pct=precip,
+    )
+
+
 class BriefingService:
     """Builds the daily weather, reminders, tasks, and fresh news briefing."""
 
@@ -53,6 +107,7 @@ class BriefingService:
         llm_client: LLMClientProtocol | None = None,
         timezone_name: str = "Europe/Moscow",
         default_city: str = "Moscow",
+        renderer: NewspaperRenderer | None = None,
     ) -> None:
         self._reminder_service = reminder_service
         self._task_service = task_service
@@ -61,6 +116,7 @@ class BriefingService:
         self._llm = llm_client
         self._tz = self._resolve_timezone(timezone_name)
         self._default_city = default_city
+        self._renderer = renderer or NewspaperRenderer()
 
     @staticmethod
     def _resolve_timezone(timezone_name: str) -> tzinfo:
@@ -101,7 +157,7 @@ class BriefingService:
             if not items:
                 lines.append("(нет свежих материалов)")
             else:
-                for idx, item in enumerate(items[:12], start=1):
+                for idx, item in enumerate(items[:10], start=1):
                     src = str(item.get("source") or "Источник").strip()
                     when = self._format_local_pub(str(item.get("published_at") or ""))
                     meta = f"{src}, {when}" if when else src
@@ -113,96 +169,64 @@ class BriefingService:
             blocks.append("\n".join(lines))
         return "\n\n".join(blocks)
 
-    def _build_url_date_lookup(
+    def _build_metadata_lookup(
         self,
         news_data: dict[str, list[dict[str, Any]]],
-    ) -> dict[str, str]:
-        lookup: dict[str, str] = {}
+    ) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+        by_url: dict[str, tuple[str, str]] = {}
+        by_title: dict[str, tuple[str, str]] = {}
         for key in ("world", "russia", "city"):
             for item in news_data.get(key) or []:
                 url = str(item.get("url") or "").strip()
                 date_str = self._format_local_date(str(item.get("published_at") or ""))
-                if url and date_str:
-                    lookup[url] = date_str
-        return lookup
+                img_url = str(item.get("image_url") or "").strip()
+                tkey = _normalize_title_key(str(item.get("title") or ""))
+                meta = (date_str, img_url)
+                if url:
+                    by_url[url] = meta
+                if tkey and tkey not in by_title:
+                    by_title[tkey] = meta
+        return by_url, by_title
 
-    def _render_structured_news_html(
-        self,
-        city_name: str,
-        structured: dict[str, list[dict[str, Any]]],
-        url_dates: dict[str, str],
-    ) -> str:
-        sections = (
-            ("world", "🌍 В мире"),
-            ("russia", "🇷🇺 В России"),
-            ("city", f"📍 {city_name}"),
-        )
-        blocks: list[str] = []
-        for key, heading in sections:
-            items = structured.get(key) or []
-            section_parts = [f"<b>{html.escape(heading)}</b>"]
-            if not items:
-                section_parts.append("Заметных свежих новостей за сутки не нашлось.")
-            else:
-                for idx, item in enumerate(items[:4], start=1):
-                    title = html.escape(str(item.get("title") or "").strip())
-                    if not title:
-                        continue
-                    url = str(item.get("url") or "").strip()
-                    date_str = str(item.get("date") or "").strip() or url_dates.get(
-                        url, ""
-                    )
-                    source = html.escape(str(item.get("source") or "Источник").strip())
-                    summary = html.escape(str(item.get("summary") or "").strip())
-
-                    date_tag = f" <i>({html.escape(date_str)})</i>" if date_str else ""
-                    safe_url = html.escape(url, quote=True)
-                    src_part = (
-                        f'(<a href="{safe_url}">{source}</a>)' if url else f"({source})"
-                    )
-                    if summary:
-                        body = f"{summary} {src_part}"
-                    else:
-                        body = src_part
-
-                    section_parts.append(f"<b>{idx}. {title}</b>{date_tag}\n{body}")
-            blocks.append("\n\n".join(section_parts))
-        return "\n\n".join(blocks)
-
-    async def _summarize_news(
+    async def _curate_news_sections(
         self,
         now: datetime,
         city_name: str,
         news_data: dict[str, list[dict[str, Any]]],
-    ) -> str:
+    ) -> dict[str, list[dict[str, Any]]]:
         if not any(news_data.get(key) for key in ("world", "russia", "city")):
-            return ""
+            return {}
 
-        url_dates = self._build_url_date_lookup(news_data)
+        by_url, by_title = self._build_metadata_lookup(news_data)
+        curated: dict[str, list[dict[str, Any]]] | None = None
 
         if self._llm is not None:
             raw_feed_text = self._render_llm_news_input(city_name, news_data)
             system_prompt = (
-                f"Ты редактор утреннего новостного брифинга Kortex на {now.strftime('%d.%m.%Y')}.\n"
+                f"Ты редактор современной цифровой газеты Kortex Daily на {now.strftime('%d.%m.%Y')}.\n"
                 "Верни ТОЛЬКО валидный JSON вида:\n"
                 "{\n"
-                '  "world": [{"title": "...", "date": "06.12", "summary": "...", "source": "BBC", "url": "https://..."}],\n'
+                '  "world": [{"title": "...", "date": "07.12", "summary": "...", "source": "BBC", "url": "https://..."}],\n'
                 '  "russia": [...],\n'
                 '  "city": [...]\n'
                 "}\n\n"
                 "Правила:\n"
                 "- В каждом из 3 разделов (world, russia, city) отбери 3–4 самые важные, "
-                "содержательные и свежие новости строго по фактам из входного списка.\n"
+                "содержательные и свежие новости строго по фактам из входных материалов.\n"
                 "- НЕ бери жёлтую прессу, рекламу, гороскопы/праздники и дубли.\n"
-                "- КРИТИЧНО: НЕ пиши бессодержательную воду/тавтологию! Если у заметки "
-                "только заголовок без конкретики (например, неизвестно, где и что именно "
-                "произошло) — НЕ выдумывай общие фразы, а просто выбери вместо неё другую "
-                "новость из списка, где в описании есть конкретные факты, место и цифры.\n"
+                "- КРИТИЧНО: пользователь НЕ будет открывать ссылки — твоя выжимка должна "
+                "полностью раскрывать суть! Если в материале сказано, что кто-то ответил, "
+                "принял закон или ввёл график — ОБЯЗАТЕЛЬНО напиши, ЧТО ИМЕННО он ответил, "
+                "какие меры приняты или какие цифры/даты названы.\n"
+                "- НИКАКОЙ воды и клифхэнгеров вроде «прокомментировал недовольство» или "
+                "«рассказали подробности»! Если у заметки только пустой заголовок без фактов "
+                "— выбери другую новость с полным текстом.\n"
                 f"- В раздел city ({city_name}) приоритетно ставь новости именно этого города "
-                "и края (анонсы, ЖКХ/транспорт/погода/городские события), избегай новостей соседних республик.\n"
-                "- Поле date заполняй строго в формате ДД.ММ из даты исходной заметки.\n"
-                "- title: короткий понятный заголовок (4–8 слов). summary: 1–2 конкретных "
-                "предложения с деталями (кто, где, что, цифры). source и url — точно из входа."
+                "и края (бытовые события, ЖКХ/транспорт/погода/анонсы), избегай новостей "
+                "соседних республик.\n"
+                "- Поле date: строго ДД.ММ исходной заметки. title: чёткий заголовок (4–8 слов). "
+                "summary: 2–3 конкретных предложения (~150–260 символов), БЕЗ ссылок и emoji. "
+                "source и url — точно из входного списка."
             )
             try:
                 completion = await self._llm.chat_completion(
@@ -214,110 +238,73 @@ class BriefingService:
                     temperature=0.3,
                     response_format={"type": "json_object"},
                 )
-                structured = _parse_digest_json(completion.content or "")
-                if structured and any(structured.values()):
-                    return self._render_structured_news_html(
-                        city_name, structured, url_dates
-                    )
+                parsed = _parse_digest_json(completion.content or "")
+                if parsed and any(parsed.values()):
+                    curated = parsed
             except Exception:
                 logger.warning(
-                    "LLM news digest summary failed, falling back to RSS bullets",
+                    "LLM news curation failed, falling back to RSS items",
                     exc_info=True,
                 )
 
-        return self._format_news_fallback(city_name, news_data)
+        if curated is None:
+            curated = {
+                key: [
+                    {
+                        "title": str(it.get("title") or "").strip(),
+                        "date": self._format_local_date(
+                            str(it.get("published_at") or "")
+                        ),
+                        "summary": str(it.get("content") or "").strip(),
+                        "source": str(it.get("source") or "Источник").strip(),
+                        "url": str(it.get("url") or "").strip(),
+                        "image_url": str(it.get("image_url") or "").strip(),
+                    }
+                    for it in (news_data.get(key) or [])[:4]
+                ]
+                for key in ("world", "russia", "city")
+            }
 
-    def _format_news_fallback(
-        self,
-        city_name: str,
-        news_data: dict[str, list[dict[str, Any]]],
-    ) -> str:
-        fallback_structured: dict[str, list[dict[str, Any]]] = {}
-        url_dates = self._build_url_date_lookup(news_data)
+        # Attach verified dates and image URLs from original scraped items
+        normalized: dict[str, list[dict[str, Any]]] = {}
         for key in ("world", "russia", "city"):
-            items = news_data.get(key) or []
-            fallback_structured[key] = [
-                {
-                    "title": str(it.get("title") or "").strip(),
-                    "date": self._format_local_date(str(it.get("published_at") or "")),
-                    "summary": str(it.get("content") or "").strip(),
-                    "source": str(it.get("source") or "Источник").strip(),
-                    "url": str(it.get("url") or "").strip(),
-                }
-                for it in items[:3]
-            ]
-        return self._render_structured_news_html(
-            city_name, fallback_structured, url_dates
-        )
+            items_out: list[dict[str, Any]] = []
+            for raw in curated.get(key) or []:
+                title = str(raw.get("title") or "").strip()
+                if not title:
+                    continue
+                url = str(raw.get("url") or "").strip()
+                meta = by_url.get(url) or by_title.get(_normalize_title_key(title))
+                date_str = (meta[0] if meta and meta[0] else "") or str(
+                    raw.get("date") or ""
+                ).strip()
+                img_url = str(raw.get("image_url") or "").strip() or (
+                    meta[1] if meta else ""
+                )
+                items_out.append(
+                    {
+                        "title": title,
+                        "date": date_str,
+                        "summary": str(raw.get("summary") or "").strip(),
+                        "source": str(raw.get("source") or "Источник").strip(),
+                        "image_url": img_url,
+                    }
+                )
+                if len(items_out) >= 4:
+                    break
+            normalized[key] = items_out
 
-    async def prepare_shared_context(
+        return normalized
+
+    def _render_html_fallback(
         self,
-        now: datetime | None = None,
-    ) -> tuple[str, str]:
-        ref_now = now or self.current_local_time()
-        weather_line = ""
-        city_name = self._default_city
-
-        if self._weather is not None:
-            (
-                weather_line,
-                resolved_city,
-            ) = await self._weather.get_brief_today_with_city()
-            city_name = resolved_city.strip(" \t\r\n'’\"") or self._default_city
-
-        news_block = ""
-        if self._web is not None:
-            try:
-                news_data = await self._web.fetch_news_digest(city_name)
-                news_block = await self._summarize_news(ref_now, city_name, news_data)
-            except Exception:
-                logger.warning("Failed to fetch/format news digest", exc_info=True)
-
-        return weather_line, news_block
-
-    async def build_digest_for_user(
-        self,
-        user_id: int,
         *,
-        now: datetime | None = None,
-        shared_context: tuple[str, str] | None = None,
-    ) -> str:
-        ref_now = now or self.current_local_time()
-        day_start = datetime.combine(ref_now.date(), time.min, tzinfo=self._tz)
-        day_end = datetime.combine(ref_now.date(), time.max, tzinfo=self._tz)
-
-        if shared_context is not None:
-            weather_line, news_block = shared_context
-            reminders, tasks = await asyncio.gather(
-                self._reminder_service.get_reminders_between(
-                    user_id, day_start, day_end
-                ),
-                self._task_service.list_tasks(user_id, status="pending", limit=10),
-            )
-        else:
-            (weather_line, news_block), reminders, tasks = await asyncio.gather(
-                self.prepare_shared_context(ref_now),
-                self._reminder_service.get_reminders_between(
-                    user_id, day_start, day_end
-                ),
-                self._task_service.list_tasks(user_id, status="pending", limit=10),
-            )
-
-        return self._format_digest(
-            ref_now,
-            reminders=reminders,
-            tasks=tasks,
-            weather_line=weather_line,
-            news_block=news_block,
-        )
-
-    def _format_digest(
-        self,
         now: datetime,
+        city_name: str,
+        weather_line: str,
         reminders: list[Any],
         tasks: list[Any],
-        weather_line: str = "",
-        news_block: str = "",
+        news_sections: dict[str, list[dict[str, Any]]],
     ) -> str:
         sections = [f"☀️ <b>Утренний брифинг ({now.strftime('%d.%m.%Y')})</b>"]
         if weather_line:
@@ -343,9 +330,227 @@ class BriefingService:
         else:
             sections.append("📌 Открытых задач нет.")
 
-        if news_block:
+        if any(news_sections.get(k) for k in ("world", "russia", "city")):
+            meta_sections = (
+                ("world", "🌍 В мире"),
+                ("russia", "🇷🇺 В России"),
+                ("city", f"📍 {city_name}"),
+            )
+            news_blocks: list[str] = []
+            for key, heading in meta_sections:
+                items = news_sections.get(key) or []
+                parts = [f"<b>{html.escape(heading)}</b>"]
+                if not items:
+                    parts.append("Заметных свежих новостей за сутки не нашлось.")
+                else:
+                    for idx, it in enumerate(items, start=1):
+                        title = html.escape(str(it.get("title") or ""))
+                        date_s = str(it.get("date") or "").strip()
+                        source = html.escape(str(it.get("source") or ""))
+                        summary = html.escape(str(it.get("summary") or ""))
+                        date_tag = f" <i>[{html.escape(date_s)}]</i>" if date_s else ""
+                        src_tag = f" — {source}" if source else ""
+                        line = f"<b>{idx}. {title}</b>{date_tag}{src_tag}"
+                        if summary:
+                            line = f"{line}\n{summary}"
+                        parts.append(line)
+                news_blocks.append("\n\n".join(parts))
+
             sections.append(
-                f"━━━━━━━━━━━━━━━\n📰 <b>Свежие новости</b>\n\n{news_block}"
+                "━━━━━━━━━━━━━━━\n📰 <b>Свежие новости</b>\n\n"
+                + "\n\n".join(news_blocks)
             )
 
         return "\n\n".join(sections)
+
+    async def prepare_shared_context(
+        self,
+        now: datetime | None = None,
+    ) -> SharedBriefingContext:
+        ref_now = now or self.current_local_time()
+        weather_line = ""
+        weather_data: WeatherSummaryData | None = None
+        city_name = self._default_city
+
+        if self._weather is not None:
+            if isinstance(self._weather, WeatherIntegration):
+                try:
+                    raw_weather = await self._weather.get_weather(days=1)
+                    if raw_weather.get("status") == "ok":
+                        weather_line = self._weather.format_brief_from_data(raw_weather)
+                        weather_data = _weather_to_summary(raw_weather)
+                        city_name = (
+                            str(raw_weather.get("city") or self._default_city).strip(
+                                " \t\r\n'’\""
+                            )
+                            or self._default_city
+                        )
+                except Exception:
+                    logger.warning(
+                        "Failed to fetch weather for briefing", exc_info=True
+                    )
+            else:
+                weather_line, resolved = await self._weather.get_brief_today_with_city()
+                city_name = resolved.strip(" \t\r\n'’\"") or self._default_city
+
+        news_sections: dict[str, list[dict[str, Any]]] = {}
+        images: dict[str, bytes] = {}
+        if self._web is not None:
+            try:
+                news_data = await self._web.fetch_news_digest(city_name, enrich=True)
+                news_sections = await self._curate_news_sections(
+                    ref_now, city_name, news_data
+                )
+                image_urls = [
+                    str(item.get("image_url") or "")
+                    for key in ("world", "russia", "city")
+                    for item in (news_sections.get(key) or [])
+                    if item.get("image_url")
+                ]
+                if image_urls:
+                    images = await self._web.download_images(image_urls)
+            except Exception:
+                logger.warning("Failed to fetch/curate news digest", exc_info=True)
+
+        return SharedBriefingContext(
+            weather_line=weather_line,
+            weather_data=weather_data,
+            city_name=city_name,
+            news_sections=news_sections,
+            images=images,
+        )
+
+    def _to_news_cards(
+        self,
+        items: list[dict[str, Any]],
+        images: dict[str, bytes],
+    ) -> list[NewsCardItem]:
+        cards: list[NewsCardItem] = []
+        # Lead card gets full photo + up to 2 secondary cards get thumbnails
+        photos_used = 0
+        for idx, it in enumerate(items[:4]):
+            img_url = str(it.get("image_url") or "")
+            raw_img = images.get(img_url) if img_url else None
+            if raw_img is not None and (idx == 0 or photos_used < 3):
+                photos_used += 1
+            else:
+                raw_img = None
+            cards.append(
+                NewsCardItem(
+                    title=str(it.get("title") or ""),
+                    date=str(it.get("date") or ""),
+                    summary=str(it.get("summary") or ""),
+                    source=str(it.get("source") or ""),
+                    image_bytes=raw_img,
+                )
+            )
+        return cards
+
+    async def build_briefing_package_for_user(
+        self,
+        user_id: int,
+        *,
+        now: datetime | None = None,
+        shared_context: SharedBriefingContext | None = None,
+    ) -> BriefingPackage:
+        ref_now = now or self.current_local_time()
+        day_start = datetime.combine(ref_now.date(), time.min, tzinfo=self._tz)
+        day_end = datetime.combine(ref_now.date(), time.max, tzinfo=self._tz)
+
+        if shared_context is not None:
+            ctx = shared_context
+            reminders, tasks = await asyncio.gather(
+                self._reminder_service.get_reminders_between(
+                    user_id, day_start, day_end
+                ),
+                self._task_service.list_tasks(user_id, status="pending", limit=10),
+            )
+        else:
+            ctx, reminders, tasks = await asyncio.gather(
+                self.prepare_shared_context(ref_now),
+                self._reminder_service.get_reminders_between(
+                    user_id, day_start, day_end
+                ),
+                self._task_service.list_tasks(user_id, status="pending", limit=10),
+            )
+
+        city_name = ctx.city_name or self._default_city
+        html_fallback = self._render_html_fallback(
+            now=ref_now,
+            city_name=city_name,
+            weather_line=ctx.weather_line,
+            reminders=reminders,
+            tasks=tasks,
+            news_sections=ctx.news_sections,
+        )
+
+        has_news = any(ctx.news_sections.get(k) for k in ("world", "russia", "city"))
+        pages: list[tuple[str, bytes]] = []
+        caption: str | None = None
+
+        if has_news:
+            rem_texts = [
+                f"{rem.run_at.astimezone(self._tz).strftime('%H:%M')} — {rem.text}"
+                for rem in reminders
+            ]
+            task_texts = [
+                f"[{t.project}] {t.title}" if t.project else t.title for t in tasks
+            ]
+            issue = NewspaperIssueData(
+                now=ref_now,
+                city_name=city_name,
+                weather=ctx.weather_data,
+                reminders=rem_texts,
+                tasks=task_texts,
+                world=self._to_news_cards(
+                    ctx.news_sections.get("world") or [], ctx.images
+                ),
+                russia=self._to_news_cards(
+                    ctx.news_sections.get("russia") or [], ctx.images
+                ),
+                city=self._to_news_cards(
+                    ctx.news_sections.get("city") or [], ctx.images
+                ),
+            )
+            try:
+                pages = await self._renderer.render_issue(issue)
+            except Exception:
+                logger.exception(
+                    "Newspaper rendering failed, falling back to HTML text"
+                )
+                pages = []
+
+            total_plans = len(rem_texts) + len(task_texts)
+            if pages and total_plans > 3:
+                cap_parts: list[str] = []
+                if rem_texts:
+                    cap_parts.append(
+                        "<b>⏰ Напоминания на сегодня:</b>\n"
+                        + "\n".join(f"• {html.escape(r)}" for r in rem_texts)
+                    )
+                if task_texts:
+                    cap_parts.append(
+                        "<b>📌 Актуальные задачи:</b>\n"
+                        + "\n".join(f"• {html.escape(t)}" for t in task_texts)
+                    )
+                caption = "\n\n".join(cap_parts)[:1024]
+
+        return BriefingPackage(
+            pages=pages,
+            html_fallback=html_fallback,
+            caption=caption,
+        )
+
+    async def build_digest_for_user(
+        self,
+        user_id: int,
+        *,
+        now: datetime | None = None,
+        shared_context: SharedBriefingContext | None = None,
+    ) -> str:
+        pkg = await self.build_briefing_package_for_user(
+            user_id,
+            now=now,
+            shared_context=shared_context,
+        )
+        return pkg.html_fallback

@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 import trafilatura
@@ -185,6 +185,53 @@ def _sort_and_format_results(
     return cleaned
 
 
+_IMAGE_EXT_RE = re.compile(r"\.(jpe?g|png|webp)(\?|$)", re.IGNORECASE)
+_OG_IMAGE_PROP_FIRST_RE = re.compile(
+    r'<meta\s+[^>]*?(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]*?content=["\']([^"\']+)["\']',
+    re.IGNORECASE,
+)
+_OG_IMAGE_CONTENT_FIRST_RE = re.compile(
+    r'<meta\s+[^>]*?content=["\']([^"\']+)["\'][^>]*?(?:property|name)=["\'](?:og:image|twitter:image)["\']',
+    re.IGNORECASE,
+)
+
+
+def _extract_og_image(html_text: str, base_url: str = "") -> str:
+    match = _OG_IMAGE_PROP_FIRST_RE.search(
+        html_text
+    ) or _OG_IMAGE_CONTENT_FIRST_RE.search(html_text)
+    if not match:
+        return ""
+    raw_url = html.unescape(match.group(1)).strip()
+    if not raw_url:
+        return ""
+    resolved = urljoin(base_url, raw_url) if base_url else raw_url
+    parsed = urlparse(resolved)
+    return resolved if parsed.scheme in {"http", "https"} and parsed.hostname else ""
+
+
+def _extract_rss_image_url(node: ET.Element) -> str:
+    for el in node.iter():
+        tag = el.tag.lower()
+        if not ("enclosure" in tag or "thumbnail" in tag or "content" in tag):
+            continue
+        url = (el.attrib.get("url") or el.attrib.get("href") or "").strip()
+        if not url:
+            continue
+        mime = (el.attrib.get("type") or "").lower()
+        medium = (el.attrib.get("medium") or "").lower()
+        if (
+            mime.startswith("image/")
+            or medium == "image"
+            or "thumbnail" in tag
+            or _IMAGE_EXT_RE.search(url)
+        ):
+            parsed = urlparse(url)
+            if parsed.scheme in {"http", "https"} and parsed.hostname:
+                return url
+    return ""
+
+
 def _parse_rss_xml(
     xml_bytes: bytes,
     *,
@@ -224,6 +271,7 @@ def _parse_rss_xml(
                 "source": source,
                 "published_at": pub_dt.isoformat() if pub_dt else "",
                 "content": desc,
+                "image_url": _extract_rss_image_url(node),
                 "_ts": pub_dt,
             }
         )
@@ -610,12 +658,124 @@ class WebIntegration:
             logger.info("RSS fetch failed for '%s'", url, exc_info=True)
             return []
 
+    async def enrich_news_items(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        max_items: int = 5,
+        max_chars: int = 1200,
+    ) -> list[dict[str, Any]]:
+        if not items or max_items <= 0:
+            return items
+
+        enriched = [dict(item) for item in items]
+        targets = enriched[:max_items]
+        sem = asyncio.Semaphore(8)
+
+        async with httpx.AsyncClient(
+            timeout=6.0,
+            follow_redirects=True,
+            headers=_BROWSER_HEADERS,
+        ) as client:
+
+            async def _enrich_one(item: dict[str, Any]) -> None:
+                url = str(item.get("url") or "").strip()
+                if not url or "news.google.com/rss/articles/" in url:
+                    return
+                try:
+                    safe_url = await asyncio.to_thread(_validate_public_url, url)
+                except ValueError:
+                    return
+
+                async with sem:
+                    try:
+                        resp = await client.get(safe_url)
+                        resp.raise_for_status()
+                    except Exception:
+                        return
+
+                content_type = resp.headers.get("content-type", "").lower()
+                if content_type and "html" not in content_type:
+                    return
+
+                html_body = resp.content[:_MAX_FETCH_BYTES].decode(
+                    resp.encoding or "utf-8", errors="replace"
+                )
+                if not item.get("image_url"):
+                    og_img = _extract_og_image(html_body, str(resp.url))
+                    if og_img:
+                        item["image_url"] = og_img
+
+                extracted = await asyncio.to_thread(
+                    lambda: (
+                        trafilatura.extract(
+                            html_body,
+                            include_links=False,
+                            include_comments=False,
+                        )
+                        or ""
+                    )
+                )
+                clean_extracted = _WHITESPACE_RE.sub(" ", extracted).strip()
+                if len(clean_extracted) > len(str(item.get("content") or "")):
+                    if len(clean_extracted) > max_chars:
+                        clean_extracted = f"{clean_extracted[:max_chars].rstrip()}…"
+                    item["content"] = clean_extracted
+
+            await asyncio.gather(*(_enrich_one(item) for item in targets))
+
+        return enriched
+
+    async def download_images(
+        self,
+        urls: Sequence[str],
+        *,
+        max_bytes: int = 3 * 1024 * 1024,
+    ) -> dict[str, bytes]:
+        unique_urls = list(dict.fromkeys(u.strip() for u in urls if u.strip()))
+        if not unique_urls:
+            return {}
+
+        sem = asyncio.Semaphore(6)
+        downloaded: dict[str, bytes] = {}
+
+        async with httpx.AsyncClient(
+            timeout=6.0,
+            follow_redirects=True,
+            headers=_BROWSER_HEADERS,
+        ) as client:
+
+            async def _fetch_img(url: str) -> None:
+                try:
+                    safe_url = await asyncio.to_thread(_validate_public_url, url)
+                except ValueError:
+                    return
+
+                async with sem:
+                    try:
+                        resp = await client.get(safe_url)
+                        resp.raise_for_status()
+                    except Exception:
+                        return
+
+                ctype = resp.headers.get("content-type", "").lower()
+                if ctype and not ctype.startswith("image/"):
+                    return
+                if resp.content and len(resp.content) <= max_bytes:
+                    downloaded[url] = resp.content
+
+            await asyncio.gather(*(_fetch_img(u) for u in unique_urls))
+
+        return downloaded
+
     async def fetch_news_digest(
         self,
         city: str,
         *,
         max_age_hours: int = 36,
         per_section: int = 12,
+        enrich: bool = False,
+        max_enrich_per_section: int = 5,
     ) -> dict[str, list[dict[str, Any]]]:
         now = datetime.now(UTC)
 
@@ -729,6 +889,20 @@ class WebIntegration:
                 now=now,
                 max_age_hours=72,
                 limit=per_section,
+            )
+
+        if enrich:
+            world_items, russia_items, city_items = await asyncio.gather(
+                self.enrich_news_items(world_items, max_items=max_enrich_per_section),
+                self.enrich_news_items(russia_items, max_items=max_enrich_per_section),
+                self.enrich_news_items(city_items, max_items=max_enrich_per_section),
+            )
+
+        if enrich:
+            world_items, russia_items, city_items = await asyncio.gather(
+                self.enrich_news_items(world_items, max_items=max_enrich_per_section),
+                self.enrich_news_items(russia_items, max_items=max_enrich_per_section),
+                self.enrich_news_items(city_items, max_items=max_enrich_per_section),
             )
 
         return {

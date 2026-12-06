@@ -12,7 +12,7 @@ from app.services.briefing_service import BriefingService
 from app.services.forward_buffer_service import ForwardBufferService
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
-from app.utils.telegram import answer_html_long
+from app.utils.telegram import answer_html_long, answer_media_album
 
 logger = logging.getLogger(__name__)
 
@@ -113,10 +113,12 @@ async def briefing_command(
         return
 
     status_msg = await message.answer(
-        "⏳ Собираю брифинг: погода, планы и свежие новости..."
+        "⏳ Собираю утренний выпуск: погода, планы, новости и фото..."
     )
     try:
-        digest_text = await briefing_service.build_digest_for_user(message.from_user.id)
+        pkg = await briefing_service.build_briefing_package_for_user(
+            message.from_user.id
+        )
     except Exception:
         logger.exception("Failed to build manual briefing")
         with contextlib.suppress(Exception):
@@ -126,7 +128,18 @@ async def briefing_command(
 
     with contextlib.suppress(Exception):
         await status_msg.delete()
-    await answer_html_long(message, digest_text)
+
+    if pkg.pages:
+        try:
+            await answer_media_album(message, pkg.pages, caption=pkg.caption)
+            return
+        except Exception:
+            logger.warning(
+                "Failed to send briefing album, falling back to HTML text",
+                exc_info=True,
+            )
+
+    await answer_html_long(message, pkg.html_fallback)
 
 
 @router.message(Command("clear"))

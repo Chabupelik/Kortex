@@ -9,7 +9,7 @@ from typing import Any, Literal
 from aiogram import Bot, types
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import LinkPreviewOptions
+from aiogram.types import BufferedInputFile, InputMediaPhoto, LinkPreviewOptions
 
 from app.schemas.assistant import UserContext
 
@@ -151,6 +151,44 @@ async def send_bot_html_long(bot: Bot, chat_id: int, html_text: str) -> None:
         ),
         html_text,
     )
+
+
+def _build_media_group(
+    pages: list[tuple[str, bytes]],
+    caption: str | None = None,
+) -> list[InputMediaPhoto]:
+    clean_caption = caption[:1024] if caption else None
+    media: list[InputMediaPhoto] = []
+    for idx, (filename, img_bytes) in enumerate(pages[:10]):
+        media.append(
+            InputMediaPhoto(
+                media=BufferedInputFile(img_bytes, filename=filename),
+                caption=clean_caption if idx == 0 else None,
+                parse_mode=ParseMode.HTML if (idx == 0 and clean_caption) else None,
+            )
+        )
+    return media
+
+
+async def answer_media_album(
+    message: types.Message,
+    pages: list[tuple[str, bytes]],
+    caption: str | None = None,
+) -> None:
+    media = _build_media_group(pages, caption=caption)
+    if media:
+        await message.answer_media_group(media=media)  # type: ignore[arg-type]
+
+
+async def send_bot_media_album(
+    bot: Bot,
+    chat_id: int,
+    pages: list[tuple[str, bytes]],
+    caption: str | None = None,
+) -> None:
+    media = _build_media_group(pages, caption=caption)
+    if media:
+        await bot.send_media_group(chat_id=chat_id, media=media)  # type: ignore[arg-type]
 
 
 async def answer_long(

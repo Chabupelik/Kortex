@@ -14,6 +14,7 @@ from aiogram import Bot, types
 from aiogram.enums import ParseMode
 from docx import Document
 from openpyxl import Workbook
+from PIL import Image
 
 from app.integrations.weather import WeatherIntegration
 from app.integrations.web import WebIntegration, _validate_public_url
@@ -21,6 +22,14 @@ from app.routers.chat import handle_document_message, handle_photo_message
 from app.schemas.assistant import LLMCompletion
 from app.services.assistant_service import AssistantService
 from app.services.code_runner_service import CodeRunnerService
+from app.services.newspaper_renderer import (
+    NewsCardItem,
+    NewspaperIssueData,
+    NewspaperRenderer,
+    WeatherSummaryData,
+    _clean_text,
+    _with_unit,
+)
 from app.utils.documents import (
     extract_document_text,
     guess_image_mime,
@@ -270,6 +279,56 @@ async def test_fetch_news_digest_filters_fresh_and_aggregates_sections() -> None
     )
 
 
+async def test_web_enrich_news_items_and_download_images() -> None:
+    web = WebIntegration(tavily_api_key="")
+    items = [
+        {
+            "title": "Переговоры по саммиту",
+            "url": "https://example.com/article1",
+            "source": "Издание",
+            "published_at": datetime.now(UTC).isoformat(),
+            "content": "Короткий тизер",
+            "image_url": "",
+        }
+    ]
+    html_page = (
+        "<html><head>"
+        '<meta content="https://cdn.example.com/pic.jpg" property="og:image">'
+        "</head><body><article><p>Полный текст статьи: стороны договорились о "
+        "конкретных шагах, цифрах и сроках проведения встречи в следующем месяце.</p>"
+        "</article></body></html>"
+    )
+    art_resp = MagicMock()
+    art_resp.raise_for_status = MagicMock()
+    art_resp.headers = {"content-type": "text/html; charset=utf-8"}
+    art_resp.encoding = "utf-8"
+    art_resp.url = "https://example.com/article1"
+    art_resp.content = html_page.encode("utf-8")
+
+    img_resp = MagicMock()
+    img_resp.raise_for_status = MagicMock()
+    img_resp.headers = {"content-type": "image/jpeg"}
+    img_resp.content = b"fake-jpeg-bytes"
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.get = AsyncMock(side_effect=[art_resp, img_resp])
+
+    with (
+        patch(
+            "app.integrations.web._validate_public_url",
+            side_effect=lambda u: u,
+        ),
+        patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client),
+    ):
+        enriched = await web.enrich_news_items(items, max_items=3)
+        downloaded = await web.download_images([enriched[0]["image_url"]])
+
+    assert "конкретных шагах" in enriched[0]["content"]
+    assert enriched[0]["image_url"] == "https://cdn.example.com/pic.jpg"
+    assert downloaded == {"https://cdn.example.com/pic.jpg": b"fake-jpeg-bytes"}
+
+
 async def test_weather_integration_formats_forecast_and_brief() -> None:
     weather = WeatherIntegration(default_city="Moscow", timezone_name="Europe/Moscow")
 
@@ -482,3 +541,85 @@ async def test_photo_and_document_handlers_with_vision_override() -> None:
     assert llm.calls[1]["model_override"] is None
     assert "[Документ: server.log]" in llm.calls[1]["messages"][-1]["content"]
     assert "ERROR 500" in llm.calls[1]["messages"][-1]["content"]
+
+
+async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
+    assert _clean_text("☀️ Погода — +5°C и 100₽ 🔥") == "Погода — +5°C и 100₽"
+    assert _with_unit("-6.4", "°C") == "-6.4°C"
+    assert _with_unit("-6.4°C", "°C") == "-6.4°C"
+    assert _with_unit("3.8 м/с", " м/с") == "3.8 м/с"
+    assert _with_unit("3.8", " м/с") == "3.8 м/с"
+    assert _with_unit("95%", "%") == "95%"
+    assert _with_unit("95", "%") == "95%"
+
+    lead_buf = io.BytesIO()
+    Image.new("RGB", (640, 360), (29, 78, 216)).save(lead_buf, format="JPEG")
+
+    issue = NewspaperIssueData(
+        now=datetime(2026, 12, 7, 8, 0, tzinfo=UTC),
+        city_name="Москва",
+        weather=WeatherSummaryData(
+            city="Москва",
+            temp_c="-6.4°C",
+            feels_like_c="-11.0°C",
+            condition="снег",
+            wind_ms="4.5 м/с",
+            day_range_c="-8.0…-4.0°C",
+            precip_pct="85%",
+        ),
+        reminders=["09:30 · Позвонить в сервис"],
+        tasks=["#1 · Подготовить отчёт 🚀"],
+        world=[
+            NewsCardItem(
+                title="Ключевая встреча лидеров 🌍",
+                date="07.12",
+                summary="Стороны договорились о конкретных параметрах соглашения и сроках запуска.",
+                source="Коммерсантъ",
+                image_bytes=lead_buf.getvalue(),
+            ),
+            NewsCardItem(
+                title="Вторая новость без фото",
+                date="06.12",
+                summary="Короткая фактологическая выжимка без кликбейта и ссылок.",
+                source="BBC",
+                image_bytes=None,
+            ),
+        ],
+        russia=[
+            NewsCardItem(
+                title="Инвестиции в инфраструктуру",
+                date="07.12",
+                summary="Выделено 12 млрд ₽ на модернизацию транспортных узлов.",
+                source="РБК",
+                image_bytes=b"not-a-valid-image",
+            )
+        ],
+        city=[
+            NewsCardItem(
+                title="Запуск нового маршрута",
+                date="06.12",
+                summary="Интервал движения сократится до 10 минут с понедельника.",
+                source="Городской портал",
+                image_bytes=None,
+            )
+        ],
+    )
+
+    renderer = NewspaperRenderer()
+    pages = await renderer.render_issue(issue)
+
+    assert len(pages) == 3
+    names = [name for name, _ in pages]
+    assert names[0].endswith("_world.png")
+    assert names[1].endswith("_russia.png")
+    assert names[2].endswith("_city.png")
+
+    for idx, (_, raw) in enumerate(pages):
+        with Image.open(io.BytesIO(raw)) as img:
+            assert img.format == "PNG"
+            assert img.width == 1080
+            if idx == 0:
+                assert img.height >= 900
+            else:
+                # Corrupt/invalid photo must not leave empty 280px hero padding
+                assert 300 <= img.height < 520

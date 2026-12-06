@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiogram import Bot, types
+from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -469,6 +471,7 @@ async def test_briefing_service_includes_news_and_manual_command(
                     "url": "https://example.com/w1",
                     "published_at": now.isoformat(),
                     "content": "Итоги переговоров.",
+                    "image_url": "https://example.com/w1.jpg",
                 }
             ],
             "russia": [
@@ -491,43 +494,48 @@ async def test_briefing_service_includes_news_and_manual_command(
             ],
         }
     )
+    sample_img = io.BytesIO()
+    Image.new("RGB", (320, 180), (40, 120, 200)).save(sample_img, format="PNG")
+    fake_web.download_images = AsyncMock(
+        return_value={"https://example.com/w1.jpg": sample_img.getvalue()}
+    )
 
+    llm_payload = json.dumps(
+        {
+            "world": [
+                {
+                    "title": "Саммит в Европе",
+                    "date": now.strftime("%d.%m"),
+                    "summary": "Стороны согласовали итоговое коммюнике и график встреч.",
+                    "source": "Коммерсантъ",
+                    "url": "https://example.com/w1",
+                }
+            ],
+            "russia": [
+                {
+                    "title": "Рост промпроизводства",
+                    "date": "06.12",
+                    "summary": "Показатель прибавил 3% по итогам года.",
+                    "source": "РБК",
+                    "url": "https://example.com/r1",
+                }
+            ],
+            "city": [
+                {
+                    "title": "Обновление маршрутов",
+                    "date": "06.12",
+                    "summary": "Расписание автобусов изменится с 7 декабря.",
+                    "source": "Городской портал",
+                    "url": "https://example.com/c1",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
     llm = _ToolLLMClient(
         [
-            LLMCompletion(
-                content=json.dumps(
-                    {
-                        "world": [
-                            {
-                                "title": "Саммит в Европе",
-                                "date": "07.12",
-                                "summary": "Стороны согласовали коммюнике.",
-                                "source": "Коммерсантъ",
-                                "url": "https://example.com/w1",
-                            }
-                        ],
-                        "russia": [
-                            {
-                                "title": "Рост промпроизводства",
-                                "date": "06.12",
-                                "summary": "Показатель прибавил 3%.",
-                                "source": "РБК",
-                                "url": "https://example.com/r1",
-                            }
-                        ],
-                        "city": [
-                            {
-                                "title": "Обновление маршрутов",
-                                "date": "06.12",
-                                "summary": "Изменения расписания 7 декабря.",
-                                "source": "Городской портал",
-                                "url": "https://example.com/c1",
-                            }
-                        ],
-                    },
-                    ensure_ascii=False,
-                )
-            )
+            LLMCompletion(content=llm_payload),
+            LLMCompletion(content=llm_payload),
         ]
     )
 
@@ -545,18 +553,26 @@ async def test_briefing_service_includes_news_and_manual_command(
     msg.from_user = SimpleNamespace(id=101)
     placeholder = MagicMock()
     placeholder.delete = AsyncMock()
-    msg.answer = AsyncMock(side_effect=[placeholder, MagicMock()])
+    msg.answer = AsyncMock(return_value=placeholder)
+    msg.answer_media_group = AsyncMock()
 
     await briefing_command(msg, briefing)
 
-    fake_web.fetch_news_digest.assert_awaited_once_with("Москва")
+    fake_web.fetch_news_digest.assert_awaited_once_with("Москва", enrich=True)
+    fake_web.download_images.assert_awaited_once()
     placeholder.delete.assert_awaited_once()
-    final_html = msg.answer.await_args_list[1].args[0]
-    assert "Утренний брифинг" in final_html
-    assert "Погода (Москва)" in final_html
-    assert "Проверить деплой" in final_html
-    assert "Свежие новости" in final_html
-    assert "<b>1. Саммит в Европе</b> <i>(07.12)</i>" in final_html
-    assert "<b>1. Обновление маршрутов</b> <i>(06.12)</i>" in final_html
-    assert '<a href="https://example.com/c1">Городской портал</a>' in final_html
-    assert "\n\n" in final_html
+    msg.answer_media_group.assert_awaited_once()
+    media_list = msg.answer_media_group.await_args.kwargs["media"]
+    assert len(media_list) == 3
+    first_bytes = media_list[0].media.data
+    with Image.open(io.BytesIO(first_bytes)) as rendered_page:
+        assert rendered_page.width == 1080
+        assert rendered_page.height > 700
+
+    pkg = await briefing.build_briefing_package_for_user(101)
+    assert len(pkg.pages) == 3
+    assert "Утренний брифинг" in pkg.html_fallback
+    assert "Погода (Москва)" in pkg.html_fallback
+    assert "Проверить деплой" in pkg.html_fallback
+    assert "Стороны согласовали итоговое коммюнике" in pkg.html_fallback
+    assert "<a href=" not in pkg.html_fallback

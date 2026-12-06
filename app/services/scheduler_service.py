@@ -14,7 +14,7 @@ from app.integrations.weather import WeatherIntegration
 from app.services.briefing_service import BriefingService
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
-from app.utils.telegram import send_bot_html_long
+from app.utils.telegram import send_bot_html_long, send_bot_media_album
 
 logger = logging.getLogger(__name__)
 
@@ -117,11 +117,26 @@ class SchedulerService:
         shared_context = await self._briefing.prepare_shared_context(now)
         for user_id in self._user_ids:
             try:
-                text = await self._briefing.build_digest_for_user(
+                pkg = await self._briefing.build_briefing_package_for_user(
                     user_id,
                     now=now,
                     shared_context=shared_context,
                 )
-                await send_bot_html_long(self._bot, user_id, text)
+                if pkg.pages:
+                    try:
+                        await send_bot_media_album(
+                            self._bot,
+                            user_id,
+                            pkg.pages,
+                            caption=pkg.caption,
+                        )
+                        continue
+                    except Exception:
+                        logger.warning(
+                            "Failed to send briefing album to user_id=%s, falling back to text",
+                            user_id,
+                            exc_info=True,
+                        )
+                await send_bot_html_long(self._bot, user_id, pkg.html_fallback)
             except Exception:
                 logger.exception("Failed to send morning digest to user_id=%s", user_id)
