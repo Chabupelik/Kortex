@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from typing import Any
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -12,22 +13,52 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from app.core.config import Settings, get_settings
 from app.db.database import engine
 from app.db.redis_client import close_redis_client
+from app.integrations.openai_client import OpenAIClient
+from app.middlewares import AccessMiddleware, TypingMiddleware
 from app.routers import setup_routers
+from app.services.assistant_service import AssistantService, LLMClientProtocol
 
 logger = logging.getLogger(__name__)
 
 
-def create_dispatcher(settings: Settings | None = None) -> Dispatcher:
-    """Build and configure the aiogram Dispatcher."""
+def create_container(
+    settings: Settings | None = None,
+    openai_client: LLMClientProtocol | None = None,
+) -> dict[str, Any]:
     cfg = settings or get_settings()
+    llm_client: LLMClientProtocol = openai_client or OpenAIClient(cfg)
+    assistant_service = AssistantService(
+        llm_client=llm_client,
+        timezone_name=cfg.timezone,
+    )
+    return {
+        "settings": cfg,
+        "openai_client": llm_client,
+        "assistant_service": assistant_service,
+    }
+
+
+def create_dispatcher(
+    settings: Settings | None = None,
+    container: dict[str, Any] | None = None,
+) -> Dispatcher:
+    deps = container or create_container(settings)
+    cfg: Settings = deps["settings"]
+
     dp = Dispatcher(storage=MemoryStorage())
-    dp["settings"] = cfg
+    for key, value in deps.items():
+        dp[key] = value
+
+    access_mw = AccessMiddleware(cfg.allowed_user_ids_list)
+    dp.message.outer_middleware(access_mw)
+    dp.callback_query.outer_middleware(access_mw)
+    dp.message.middleware(TypingMiddleware())
+
     setup_routers(dp)
     return dp
 
 
 async def main() -> None:
-    """Application entrypoint for the Kortex Telegram bot."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
@@ -35,21 +66,31 @@ async def main() -> None:
         handlers=[logging.StreamHandler(sys.stdout)],
     )
 
-    settings = get_settings()
+    container = create_container()
+    settings: Settings = container["settings"]
     if not settings.bot_token:
         raise RuntimeError("BOT_TOKEN environment variable is required")
+    if not settings.openai_api_key:
+        raise RuntimeError("OPENAI_API_KEY environment variable is required")
+    if not settings.allowed_user_ids_list:
+        logger.warning(
+            "ALLOWED_USER_IDS is empty; all incoming users will be denied access"
+        )
 
     bot = Bot(
         token=settings.bot_token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-    dp = create_dispatcher(settings)
+    dp = create_dispatcher(settings=settings, container=container)
+    openai_client = container["openai_client"]
 
     try:
         logger.info("Starting Kortex Telegram bot...")
         await bot.delete_webhook(drop_pending_updates=True)
         await dp.start_polling(bot)
     finally:
+        if isinstance(openai_client, OpenAIClient):
+            await openai_client.close()
         await close_redis_client()
         await engine.dispose()
         await bot.session.close()

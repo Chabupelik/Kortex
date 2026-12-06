@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.core.config import Settings
-from app.main import create_dispatcher
+from app.main import create_container, create_dispatcher
 
 
 def test_settings_properties(test_settings: Settings) -> None:
@@ -14,5 +14,9 @@ def test_settings_properties(test_settings: Settings) -> None:
 
 
 def test_dispatcher_bootstrap(test_settings: Settings) -> None:
-    dp = create_dispatcher(test_settings)
+    container = create_container(test_settings)
+    dp = create_dispatcher(container=container)
     assert dp["settings"] is test_settings
+    assert "openai_client" in dp.workflow_data
+    assert "assistant_service" in dp.workflow_data
+    assert [r.name for r in dp.sub_routers] == ["common_commands", "assistant_chat"]

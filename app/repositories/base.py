@@ -8,8 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class BaseRepository[ModelType]:
-    """Generic async repository providing basic CRUD operations."""
-
     model: type[ModelType] | None = None
 
     def __init__(self, session: AsyncSession) -> None:

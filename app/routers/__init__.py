@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from aiogram import Dispatcher
 
+from app.routers import chat, common
+
 
 def setup_routers(dp: Dispatcher) -> None:
-    """Register all Telegram bot routers on the dispatcher."""
-    _ = dp
+    dp.include_router(common.router)
+    dp.include_router(chat.router)
