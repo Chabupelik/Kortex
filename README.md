@@ -32,7 +32,7 @@
 └─────────────────────────────────┘     └────────────────┬───────────────┘
                ▲                                         │
 ┌──────────────┴──────────────────┐     ┌────────────────▼───────────────┐
-│  APScheduler (AsyncIOScheduler) │     │       11 Tools (5 доменов)     │
+│  APScheduler (AsyncIOScheduler) │     │       12 Tools (5 доменов)     │
 │ • Поллер напоминаний (15 сек)   │     │ memory │ tasks │ reminders     │
 │ • Утренний брифинг (08:00 MSK)  │     │ web (Tavily/DDGS/Meteo)│ python│
 └─────────────────────────────────┘     └────────────────────────────────┘
@@ -62,7 +62,7 @@
 * **Auto-RAG:** перед вызовом LLM для запроса длиной от 4 символов выбираются до 5 записей с `min_score = 0.81` (лимит блока `1000` символов) вместе с их `#id`, чтобы модель могла сразу ссылаться на запись при правке или удалении.
 * **Управление памятью:** `save_memory`, `search_memory`, `update_memory` (обновляет текст и пересчитывает эмбеддинг в `pgvector`) и `delete_memory`.
 
-### Доменный Intent Router и инструменты (11 тулов)
+### Доменный Intent Router и инструменты (12 тулов)
 Для текстовых, голосовых и документных запросов (без вложенных изображений) при `INTENT_ROUTER_ENABLED=True` сначала выполняется лёгкий JSON-шаг маршрутизации (`_route_intent`, `temperature=0.0`, `response_format={"type": "json_object"}`) по последним 4 сообщениям, состоянию Auto-RAG и превью вложений:
 * Если достаточно обычного ответа или данные уже есть в контексте (`domains: []`), основной вызов идёт **без JSON-схем инструментов**.
 * Если нужны инструменты и `must_call_tool: true`, модель на шаге 0 получает **только схемы выбранных доменов** и **`tool_choice="required"`** (на шагах `>= 1` возвращается `"auto"` для формирования финального ответа).
@@ -73,19 +73,19 @@
 | `memory` | `save_memory`, `search_memory`, `update_memory`, `delete_memory` | Сохранение, гибридный поиск, обновление с перевекторизацией и удаление фактов |
 | `tasks` | `manage_tasks` | Добавление, список (`pending`/`done`/`all`), закрытие и удаление задач |
 | `reminders` | `set_reminder`, `manage_reminders` | Одноразовые (`delay_minutes`, `run_at`), cron-напоминания (`repeat_cron`), список и отмена |
-| `web` | `web_search`, `fetch_url`, `get_weather` | Поиск (`Tavily` → `DuckDuckGo`), чтение URL (`trafilatura`) с SSRF-фильтром, погода (`Open-Meteo`) |
+| `web` | `web_search`, `search_news`, `fetch_url`, `get_weather` | Поиск (`Tavily` → `DuckDuckGo`), свежие новости (`Google News RSS` / `Tavily` / `ddgs.news`), чтение URL (`trafilatura`), погода (`Open-Meteo`) |
 | `python` | `run_python` | Изолированный запуск Python для точной математики, дат и парсинга |
 
 Результаты тулов ограничиваются `TOOL_RESULT_MAX_CHARS` (`2800`), а системные ошибки возвращаются с `"retryable": false`, чтобы модель не уходила в цикл повторов.
 
 ### Веб, погода и Python-песочница
-* **Поиск и URL (`WebIntegration`):** при наличии `TAVILY_API_KEY` запросы идут через Tavily API (`search_depth="basic"`), при отсутствии ключа или ошибке — автоматический fallback на `ddgs` (DuckDuckGo). `fetch_url` блокирует не-`http/https` схемы, локальные хосты и приватные/reserved IP (`_validate_public_url` по DNS до запроса), скачивает до `2 МБ` и извлекает чистый текст через `trafilatura` (до `2600` символов).
+* **Поиск, новости и URL (`WebIntegration`):** при наличии `TAVILY_API_KEY` запросы идут через Tavily API (`search_depth="basic"`, для `search_news` — `topic="news"` и `time_range`). Без ключа или при ошибке `web_search` использует `ddgs.text`, а `search_news` — Google News RSS (`when:Nd`) с fallback на `ddgs.news`. `fetch_url` блокирует не-`http/https` схемы, локальные хосты и приватные/reserved IP (`_validate_public_url` по DNS до запроса), скачивает до `2 МБ` и извлекает чистый текст через `trafilatura` (до `2600` символов).
 * **Погода (`WeatherIntegration`):** геокодинг и прогноз Open-Meteo (текущие показатели, ближайшие 24 часа с шагом 3 ч и дневной прогноз до 7 дней, расшифровка кодов погоды WMO на русском).
 * **Python-песочница (`CodeRunnerService`):** запускает `python -I -c` во временной директории со сброшенным `env` (`PYTHONIOENCODING`, `PYTHONUNBUFFERED`, `MALLOC_ARENA_MAX=2`), таймаутом `PYTHON_SANDBOX_TIMEOUT` (`5.0` с), обрезкой вывода на `2400` символов и лимитами `resource` на Linux (`512 МБ` адресного пространства, CPU по таймауту, `1 МБ` на размер файла).
 
 ### Напоминания, задачи и утренний брифинг
 * **Напоминания (`ReminderService` + `SchedulerService`):** относительные задержки (`delay_minutes`) вычисляются напрямую в Python от текущего момента в `TIMEZONE`, поддерживаются `run_at` (ISO 8601) и 5-польный `repeat_cron` (`APScheduler CronTrigger.from_crontab`). Поллер проверяет наступившие напоминания каждые `REMINDER_POLL_SECONDS` (`15` с).
-* **Утренний брифинг (`send_morning_digest`):** запускается по `MORNING_DIGEST_CRON` (по умолчанию `0 8 * * *` в `TIMEZONE`), отправляет краткую погоду на сегодня, напоминания за день и до 10 открытых задач.
+* **Утренний брифинг (`BriefingService` + `send_morning_digest`):** запускается по `MORNING_DIGEST_CRON` (по умолчанию `0 8 * * *` в `TIMEZONE`) и доступен вручную через `/briefing` (или `/digest`); собирает погоду на сегодня, напоминания за день, до 10 открытых задач и структурированную новостную сводку через LLM с RSS-fallback (🌍 Мир: Коммерсантъ/DW/BBC, 🇷🇺 Россия: Коммерсантъ/РБК/Интерфакс/ТАСС, 📍 `DEFAULT_CITY`: локальные RSS из `CITY_RSS_URLS` + Google News RSS / поиск).
 
 ### Голос, фото, документы и пересланные сообщения
 * **Голос:** расшифровка через Whisper (`OPENAI_WHISPER_MODEL`), далее сообщение уходит в обычный диалог с учётом возможных опечаток распознавания.
@@ -95,6 +95,7 @@
 
 ### Команды бота
 При старте регистрируются в меню Telegram (`bot.set_my_commands`):
+* `/briefing` — ручной запуск утреннего брифинга (погода, планы, свежие новости по миру, РФ и `DEFAULT_CITY`)
 * `/tasks` — список открытых задач (`#id`, проект, дедлайн в локальной таймзоне)
 * `/reminders` — список активных напоминаний (`#id`, локальное время, cron)
 * `/clear` — очистка истории `chat_messages` и сброс буфера пересланных сообщений
@@ -130,10 +131,10 @@
 │   ├── middlewares/     # AccessMiddleware (allowlist) и TypingMiddleware
 │   ├── models/          # SQLAlchemy-модели (ChatMessage, Memory, Task, Reminder)
 │   ├── repositories/    # Доступ к БД + гибридный поиск (PostgreSQL FTS+Vector / SQLite fallback)
-│   ├── routers/         # Хендлеры команд (/start, /tasks, /reminders, /clear), чата и callback
+│   ├── routers/         # Хендлеры команд (/start, /briefing, /tasks, /reminders, /clear), чата и callback
 │   ├── schemas/         # DTO и схемы ответа ассистента
-│   ├── services/        # AssistantService (+ Intent Router), Memory/Task/Reminder/Scheduler/Sandbox/ForwardBuffer
-│   ├── tools/           # ToolRegistry и регистрация 11 инструментов по 5 доменам
+│   ├── services/        # AssistantService (+ Intent Router), Briefing/Memory/Task/Reminder/Scheduler/Sandbox/ForwardBuffer
+│   ├── tools/           # ToolRegistry и регистрация 12 инструментов по 5 доменам
 │   └── utils/           # Парсеры документов, Markdown -> Telegram HTML, конвертация таймзон
 ├── migrations/          # Миграции Alembic (0001_initial_schema)
 ├── tests/               # Модульные и интеграционные тесты (моки + SQLite + проверка SQL)
@@ -183,6 +184,7 @@ POSTGRES_PORT=5432
 
 TIMEZONE=Europe/Moscow
 DEFAULT_CITY=Moscow
+CITY_RSS_URLS=
 TAVILY_API_KEY=
 MORNING_DIGEST_ENABLED=True
 MORNING_DIGEST_CRON=0 8 * * *

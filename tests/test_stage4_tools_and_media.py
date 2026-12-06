@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import os
 import zipfile
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -84,6 +86,188 @@ async def test_web_search_falls_back_to_ddgs() -> None:
 
     assert res["source"] == "duckduckgo"
     assert res["results"][0]["title"] == "Kortex Docs"
+
+
+async def test_web_search_news_uses_google_news_rss_sorted_by_freshness() -> None:
+    web = WebIntegration(tavily_api_key="")
+    now = datetime.now(UTC)
+    newer_dt = now - timedelta(hours=2)
+    older_dt = now - timedelta(hours=18)
+    stale_dt = now - timedelta(days=10)
+
+    rss_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Старая заметка - РИА</title>
+    <link>https://example.com/old</link>
+    <pubDate>{format_datetime(stale_dt)}</pubDate>
+    <source url="https://example.com">РИА</source>
+  </item>
+  <item>
+    <title>Открытие новой станции метро в Казани - Город ТВ</title>
+    <link>https://example.com/metro</link>
+    <pubDate>{format_datetime(older_dt)}</pubDate>
+    <source url="https://example.com">Город ТВ</source>
+  </item>
+  <item>
+    <title>График отключения воды в Казани - Вестник</title>
+    <link>https://example.com/water</link>
+    <pubDate>{format_datetime(newer_dt)}</pubDate>
+    <source url="https://example.com">Вестник</source>
+  </item>
+</channel></rss>""".encode()
+
+    rss_resp = MagicMock()
+    rss_resp.raise_for_status = MagicMock()
+    rss_resp.content = rss_xml
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.get = AsyncMock(return_value=rss_resp)
+
+    with patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client):
+        res = await web.search_news("Казань", max_results=5, days=2, language="ru")
+
+    assert res["source"] == "google_news_rss"
+    assert res["topic"] == "news"
+    titles = [item["title"] for item in res["results"]]
+    assert titles == [
+        "График отключения воды в Казани",
+        "Открытие новой станции метро в Казани",
+    ]
+    assert res["results"][0]["source"] == "Вестник"
+    assert res["results"][0]["published_at"]
+
+
+async def test_web_search_news_falls_back_to_ddgs_news_when_rss_empty() -> None:
+    web = WebIntegration(tavily_api_key="")
+    now = datetime.now(UTC)
+
+    fake_ddgs_instance = MagicMock()
+    fake_ddgs_instance.__enter__.return_value = fake_ddgs_instance
+    fake_ddgs_instance.news.return_value = [
+        {
+            "title": "Срочная новость сегодня",
+            "source": "РБК",
+            "url": "https://example.com/rbc",
+            "date": (now - timedelta(hours=1)).isoformat(),
+            "body": "Подробности",
+        }
+    ]
+
+    with (
+        patch.object(web, "_search_google_news_rss", new=AsyncMock(return_value=[])),
+        patch("app.integrations.web.DDGS", return_value=fake_ddgs_instance),
+    ):
+        res = await web.search_news("Москва", max_results=4, days=2, language="ru")
+
+    assert res["source"] == "duckduckgo_news"
+    assert res["results"][0]["title"] == "Срочная новость сегодня"
+    assert fake_ddgs_instance.news.call_args.kwargs["timelimit"] == "d"
+
+
+async def test_fetch_news_digest_filters_fresh_and_aggregates_sections() -> None:
+    web = WebIntegration(
+        tavily_api_key="",
+        city_rss_urls=[
+            "https://example.com/local-a.xml",
+            "https://example.com/local-b.xml",
+        ],
+    )
+    now = datetime.now(UTC)
+
+    async def _fake_feed(
+        url: str, *, source_name: str = "", limit: int = 15
+    ) -> list[dict[str, Any]]:
+        _ = limit
+        if "world" in url or "bbc" in url or "rss.dw.com" in url:
+            return [
+                {
+                    "title": f"Мир от {source_name}",
+                    "url": f"https://example.com/world/{source_name}",
+                    "source": source_name,
+                    "published_at": (now - timedelta(hours=3)).isoformat(),
+                    "content": "Мировая повестка",
+                    "_ts": now - timedelta(hours=3),
+                }
+            ]
+        if url == "https://example.com/local-a.xml":
+            return [
+                {
+                    "title": "В Казани запустили новый трамвай",
+                    "url": "https://example.com/city/tram",
+                    "source": "Город ТВ",
+                    "published_at": (now - timedelta(hours=2)).isoformat(),
+                    "content": "Подробности городского маршрута.",
+                    "_ts": now - timedelta(hours=2),
+                }
+            ]
+        if url == "https://example.com/local-b.xml":
+            return [
+                {
+                    "title": "Областной форум прошёл в соседнем районе",
+                    "url": "https://example.com/region",
+                    "source": "Регион",
+                    "published_at": (now - timedelta(hours=1)).isoformat(),
+                    "content": "Детали мероприятия.",
+                    "_ts": now - timedelta(hours=1),
+                }
+            ]
+        return [
+            {
+                "title": f"Россия от {source_name}",
+                "url": f"https://example.com/ru/{source_name}",
+                "source": source_name,
+                "published_at": (now - timedelta(hours=2)).isoformat(),
+                "content": "События РФ",
+                "_ts": now - timedelta(hours=2),
+            },
+            {
+                "title": "Протухшая статья",
+                "url": "https://example.com/stale",
+                "source": source_name,
+                "published_at": (now - timedelta(days=5)).isoformat(),
+                "content": "Старьё",
+                "_ts": now - timedelta(days=5),
+            },
+        ]
+
+    city_search = {
+        "source": "google_news_rss",
+        "results": [
+            {
+                "title": "В Казани открыли ярмарку",
+                "url": "https://example.com/kzn",
+                "source": "Портал",
+                "published_at": (now - timedelta(hours=4)).isoformat(),
+                "content": "",
+            },
+            {
+                "title": "Архив Казани",
+                "url": "https://example.com/kzn-old",
+                "source": "Архив",
+                "published_at": (now - timedelta(days=6)).isoformat(),
+                "content": "",
+            },
+        ],
+    }
+
+    with (
+        patch.object(web, "fetch_rss_feed", side_effect=_fake_feed),
+        patch.object(web, "search_news", new=AsyncMock(return_value=city_search)),
+    ):
+        digest = await web.fetch_news_digest("Казань", per_section=6)
+
+    assert len(digest["world"]) == 3
+    assert len(digest["russia"]) == 4
+    assert all(item["title"] != "Протухшая статья" for item in digest["russia"])
+    city_titles = [item["title"] for item in digest["city"]]
+    assert "В Казани запустили новый трамвай" in city_titles
+    assert "В Казани открыли ярмарку" in city_titles
+    assert "Архив Казани" not in city_titles
+    assert city_titles.index("В Казани открыли ярмарку") < city_titles.index(
+        "Областной форум прошёл в соседнем районе"
+    )
 
 
 async def test_weather_integration_formats_forecast_and_brief() -> None:

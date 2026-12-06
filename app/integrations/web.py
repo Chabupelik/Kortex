@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import ipaddress
 import logging
+import re
 import socket
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -14,8 +20,36 @@ from ddgs import DDGS
 logger = logging.getLogger(__name__)
 
 _TAVILY_ENDPOINT = "https://api.tavily.com/search"
+_GOOGLE_NEWS_RSS_SEARCH = "https://news.google.com/rss/search"
+_GOOGLE_NEWS_RSS_NATION = "https://news.google.com/rss/headlines/section/topic/NATION"
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8",
+}
+
 _MAX_FETCH_BYTES = 2 * 1024 * 1024
 _MAX_FETCH_CHARS = 2600
+
+_CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WHITESPACE_RE = re.compile(r"\s+")
+_REL_AGE_RE = re.compile(r"^(\d+)\s*(m|min|h|hr|hrs|d|w|м|мин|ч|д)\b", re.IGNORECASE)
+
+_WORLD_RSS_FEEDS: tuple[tuple[str, str], ...] = (
+    ("Коммерсантъ Мир", "https://www.kommersant.ru/RSS/section-world.xml"),
+    ("DW", "https://rss.dw.com/xml/rss-ru-all"),
+    ("BBC Русская служба", "https://feeds.bbci.co.uk/russian/rss.xml"),
+)
+
+_RUSSIA_RSS_FEEDS: tuple[tuple[str, str], ...] = (
+    ("Коммерсантъ", "https://www.kommersant.ru/RSS/main.xml"),
+    ("РБК", "https://rssexport.rbc.ru/rbcnews/news/30/full.rss"),
+    ("Интерфакс", "https://www.interfax.ru/rss.asp"),
+    ("ТАСС", "https://tass.ru/rss/v2.xml"),
+)
 
 
 def _is_forbidden_ip(ip_str: str) -> bool:
@@ -62,62 +96,483 @@ def _validate_public_url(url: str) -> str:
     return parsed.geturl()
 
 
-class WebIntegration:
-    def __init__(self, tavily_api_key: str = "") -> None:
-        self._tavily_api_key = tavily_api_key.strip()
+def _clean_plain_text(raw: str | None) -> str:
+    if not raw:
+        return ""
+    stripped = _HTML_TAG_RE.sub(" ", html.unescape(raw))
+    return _WHITESPACE_RE.sub(" ", stripped).strip()
 
-    async def search(self, query: str, max_results: int = 5) -> dict[str, Any]:
+
+def _parse_published_at(
+    raw: str | None,
+    *,
+    now: datetime | None = None,
+) -> datetime | None:
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+
+    rel = _REL_AGE_RE.match(text)
+    if rel:
+        amount = int(rel.group(1))
+        unit = rel.group(2).lower()
+        ref = (now or datetime.now(UTC)).astimezone(UTC)
+        if unit in {"m", "min", "м", "мин"}:
+            return ref - timedelta(minutes=amount)
+        if unit in {"h", "hr", "hrs", "ч"}:
+            return ref - timedelta(hours=amount)
+        if unit in {"d", "д"}:
+            return ref - timedelta(days=amount)
+        if unit == "w":
+            return ref - timedelta(weeks=amount)
+
+    iso_candidate = f"{text[:-1]}+00:00" if text.endswith("Z") else text
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except ValueError:
+        pass
+
+    try:
+        dt = parsedate_to_datetime(text)
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def _detect_region(query: str) -> str:
+    return "ru-ru" if _CYRILLIC_RE.search(query) else "wt-wt"
+
+
+def _freshness_to_timelimit(freshness: str | None) -> str | None:
+    mapping = {"day": "d", "week": "w", "month": "m"}
+    return mapping.get(freshness or "")
+
+
+def _normalize_title_key(title: str) -> str:
+    return re.sub(r"[^a-zа-яё0-9]+", "", title.lower())[:48]
+
+
+def _sort_and_format_results(
+    items: list[dict[str, Any]],
+    limit: int,
+    *,
+    preserve_order: bool = False,
+    dedup_by_title: bool = False,
+) -> list[dict[str, Any]]:
+    def _sort_key(item: dict[str, Any]) -> float:
+        ts = item.get("_ts")
+        return ts.timestamp() if isinstance(ts, datetime) else 0.0
+
+    ordered = items if preserve_order else sorted(items, key=_sort_key, reverse=True)
+    cleaned: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for item in ordered:
+        url = str(item.get("url") or "").strip()
+        title = str(item.get("title") or "").strip()
+        title_key = _normalize_title_key(title)
+        dedup_key = (title_key or url) if dedup_by_title else (url or title_key)
+        if dedup_key and dedup_key in seen_keys:
+            continue
+        if dedup_key:
+            seen_keys.add(dedup_key)
+        copy = {k: v for k, v in item.items() if k != "_ts"}
+        cleaned.append(copy)
+        if len(cleaned) >= limit:
+            break
+    return cleaned
+
+
+def _parse_rss_xml(
+    xml_bytes: bytes,
+    *,
+    default_source: str = "",
+    limit: int = 20,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    root = ET.fromstring(xml_bytes)
+    channel_title = _clean_plain_text(root.findtext("./channel/title"))
+    fallback_source = default_source or channel_title
+    channel_items = root.findall("./channel/item")
+    parsed: list[dict[str, Any]] = []
+    ref_now = now or datetime.now(UTC)
+
+    for node in channel_items:
+        raw_title = _clean_plain_text(node.findtext("title"))
+        link = (node.findtext("link") or "").strip()
+        if not raw_title or not link:
+            continue
+
+        source = _clean_plain_text(node.findtext("source")) or fallback_source
+        title = raw_title
+        if source and title.endswith(f" - {source}"):
+            title = title[: -(len(source) + 3)].strip()
+
+        pub_dt = _parse_published_at(node.findtext("pubDate"), now=ref_now)
+        desc = _clean_plain_text(node.findtext("description"))
+        if desc and _normalize_title_key(desc) == _normalize_title_key(raw_title):
+            desc = ""
+        if len(desc) > 280:
+            desc = f"{desc[:280].rstrip()}…"
+
+        parsed.append(
+            {
+                "title": title,
+                "url": link,
+                "source": source,
+                "published_at": pub_dt.isoformat() if pub_dt else "",
+                "content": desc,
+                "_ts": pub_dt,
+            }
+        )
+        if len(parsed) >= limit * 3:
+            break
+
+    return parsed
+
+
+def _filter_recent_interleaved(
+    buckets: list[list[dict[str, Any]]],
+    *,
+    now: datetime,
+    max_age_hours: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    cutoff = now.astimezone(UTC) - timedelta(hours=max_age_hours)
+    fresh_buckets: list[list[dict[str, Any]]] = []
+    for bucket in buckets:
+        recent = [
+            item
+            for item in bucket
+            if isinstance(item.get("_ts"), datetime) and item["_ts"] >= cutoff
+        ]
+        recent.sort(
+            key=lambda it: (bool(str(it.get("content") or "").strip()), it["_ts"]),
+            reverse=True,
+        )
+        if recent:
+            fresh_buckets.append(recent)
+
+    merged: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+    idx = 0
+    while len(merged) < limit and fresh_buckets:
+        added_this_round = False
+        for bucket in fresh_buckets:
+            if idx < len(bucket):
+                item = bucket[idx]
+                key = _normalize_title_key(str(item.get("title", "")))
+                if key and key not in seen_titles:
+                    seen_titles.add(key)
+                    merged.append({k: v for k, v in item.items() if k != "_ts"})
+                    if len(merged) >= limit:
+                        break
+                added_this_round = True
+        if not added_this_round:
+            break
+        idx += 1
+
+    return merged
+
+
+class WebIntegration:
+    def __init__(
+        self,
+        tavily_api_key: str = "",
+        city_rss_urls: Sequence[str] | None = None,
+    ) -> None:
+        self._tavily_api_key = tavily_api_key.strip()
+        self._city_rss_urls = [
+            url.strip() for url in (city_rss_urls or ()) if url.strip()
+        ]
+
+    async def search(
+        self,
+        query: str,
+        max_results: int = 5,
+        *,
+        freshness: str | None = None,
+    ) -> dict[str, Any]:
         cleaned = query.strip()
         if not cleaned:
             return {"status": "error", "error": "Empty search query"}
 
-        limit = max(1, min(max_results, 8))
+        limit = max(1, min(max_results, 10))
         if self._tavily_api_key:
-            tavily_res = await self._search_tavily(cleaned, limit)
-            if tavily_res is not None:
+            tavily_res = await self._search_tavily(
+                cleaned,
+                limit,
+                topic="general",
+                freshness=freshness,
+            )
+            if tavily_res is not None and tavily_res.get("results"):
                 return tavily_res
 
-        return await self._search_ddgs(cleaned, limit)
+        return await self._search_ddgs(
+            cleaned,
+            limit,
+            freshness=freshness,
+        )
+
+    async def search_news(
+        self,
+        query: str,
+        max_results: int = 5,
+        *,
+        days: int = 2,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        cleaned = query.strip()
+        if not cleaned:
+            return {"status": "error", "error": "Empty news query"}
+
+        limit = max(1, min(max_results, 12))
+        clamped_days = max(1, min(days, 30))
+        freshness = (
+            "day" if clamped_days <= 2 else ("week" if clamped_days <= 7 else "month")
+        )
+
+        if self._tavily_api_key:
+            tavily_res = await self._search_tavily(
+                cleaned,
+                limit,
+                topic="news",
+                freshness=freshness,
+            )
+            if tavily_res is not None and tavily_res.get("results"):
+                return tavily_res
+
+        use_ru = (
+            language == "ru"
+            if language in {"ru", "en"}
+            else bool(_CYRILLIC_RE.search(cleaned))
+        )
+        rss_items = await self._search_google_news_rss(
+            cleaned,
+            limit,
+            days=clamped_days,
+            is_ru=use_ru,
+        )
+        if not rss_items and clamped_days < 7:
+            rss_items = await self._search_google_news_rss(
+                cleaned,
+                limit,
+                days=7,
+                is_ru=use_ru,
+            )
+        if rss_items:
+            return {
+                "source": "google_news_rss",
+                "topic": "news",
+                "results": rss_items,
+            }
+
+        news_items = await self._search_ddgs_news(
+            cleaned,
+            limit,
+            freshness=freshness,
+            region="ru-ru" if use_ru else None,
+        )
+        if news_items:
+            return {
+                "source": "duckduckgo_news",
+                "topic": "news",
+                "results": news_items,
+            }
+
+        return await self._search_ddgs(cleaned, limit, freshness=freshness)
 
     async def _search_tavily(
         self,
         query: str,
         max_results: int,
+        *,
+        topic: str = "general",
+        freshness: str | None = None,
     ) -> dict[str, Any] | None:
-        payload = {
-            "api_key": self._tavily_api_key,
-            "query": query,
-            "max_results": max_results,
-            "search_depth": "basic",
-            "include_answer": True,
+        ranges_to_try: list[str | None] = [freshness]
+        if freshness == "day":
+            ranges_to_try.append("week")
+
+        for time_range in ranges_to_try:
+            payload: dict[str, Any] = {
+                "api_key": self._tavily_api_key,
+                "query": query,
+                "max_results": max_results,
+                "search_depth": "basic",
+                "include_answer": True,
+                "topic": topic,
+            }
+            if time_range in {"day", "week", "month"}:
+                payload["time_range"] = time_range
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.post(_TAVILY_ENDPOINT, json=payload)
+                    resp.raise_for_status()
+                    data = resp.json()
+            except Exception:
+                logger.warning(
+                    "Tavily search failed, falling back to RSS/ddgs", exc_info=True
+                )
+                return None
+
+            raw_items = data.get("results", [])[: max_results * 2]
+            if not raw_items and time_range == "day":
+                continue
+
+            now = datetime.now(UTC)
+            enriched: list[dict[str, Any]] = []
+            for item in raw_items:
+                pub_raw = item.get("published_date") or ""
+                pub_dt = _parse_published_at(pub_raw, now=now)
+                enriched.append(
+                    {
+                        "title": item.get("title", ""),
+                        "url": item.get("url", ""),
+                        "published_at": pub_dt.isoformat() if pub_dt else str(pub_raw),
+                        "content": str(item.get("content", ""))[:500],
+                        "_ts": pub_dt,
+                    }
+                )
+            results = (
+                _sort_and_format_results(enriched, max_results)
+                if topic == "news"
+                else [{k: v for k, v in it.items() if k != "_ts"} for it in enriched][
+                    :max_results
+                ]
+            )
+            return {
+                "source": "tavily",
+                "topic": topic,
+                "answer": data.get("answer") or "",
+                "results": results,
+            }
+
+        return None
+
+    async def _search_google_news_rss(
+        self,
+        query: str,
+        max_results: int,
+        *,
+        days: int = 2,
+        is_ru: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        use_ru = bool(_CYRILLIC_RE.search(query)) if is_ru is None else is_ru
+        params = {
+            "q": f"{query} when:{days}d",
+            "hl": "ru" if use_ru else "en-US",
+            "gl": "RU" if use_ru else "US",
+            "ceid": "RU:ru" if use_ru else "US:en",
         }
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(_TAVILY_ENDPOINT, json=payload)
+            async with httpx.AsyncClient(
+                timeout=10.0,
+                follow_redirects=True,
+                headers=_BROWSER_HEADERS,
+            ) as client:
+                resp = await client.get(_GOOGLE_NEWS_RSS_SEARCH, params=params)
                 resp.raise_for_status()
-                data = resp.json()
         except Exception:
-            logger.warning("Tavily search failed, falling back to ddgs", exc_info=True)
-            return None
+            logger.info("Google News RSS search failed for '%s'", query, exc_info=True)
+            return []
 
-        results = [
-            {
-                "title": item.get("title", ""),
-                "url": item.get("url", ""),
-                "content": str(item.get("content", ""))[:500],
-            }
-            for item in data.get("results", [])[:max_results]
+        now = datetime.now(UTC)
+        try:
+            parsed = _parse_rss_xml(resp.content, limit=max_results, now=now)
+        except ET.ParseError:
+            logger.info("Google News RSS returned non-XML response for '%s'", query)
+            return []
+
+        cutoff = now - timedelta(days=days + 1)
+        fresh = [
+            item for item in parsed if item.get("_ts") is None or item["_ts"] >= cutoff
         ]
-        return {
-            "source": "tavily",
-            "answer": data.get("answer") or "",
-            "results": results,
-        }
+        return _sort_and_format_results(fresh, max_results)
 
-    async def _search_ddgs(self, query: str, max_results: int) -> dict[str, Any]:
+    async def _search_ddgs_news(
+        self,
+        query: str,
+        max_results: int,
+        *,
+        freshness: str | None = None,
+        region: str | None = None,
+    ) -> list[dict[str, Any]]:
+        target_region = region or _detect_region(query)
+        primary_tl = _freshness_to_timelimit(freshness) or "w"
+        timelimits = [primary_tl] + (["w"] if primary_tl == "d" else [])
+
+        def _run() -> list[dict[str, Any]]:
+            now = datetime.now(UTC)
+            for tl in timelimits:
+                try:
+                    with DDGS() as ddgs:
+                        raw = list(
+                            ddgs.news(
+                                query,
+                                region=target_region,
+                                timelimit=tl,
+                                max_results=max_results,
+                            )
+                        )
+                except Exception:
+                    continue
+                if raw:
+                    items: list[dict[str, Any]] = []
+                    for item in raw:
+                        pub_raw = str(item.get("date", ""))
+                        pub_dt = _parse_published_at(pub_raw, now=now)
+                        items.append(
+                            {
+                                "title": str(item.get("title", "")),
+                                "source": str(item.get("source", "")),
+                                "url": str(item.get("url") or item.get("href") or ""),
+                                "published_at": pub_dt.isoformat()
+                                if pub_dt
+                                else pub_raw,
+                                "content": str(item.get("body", ""))[:500],
+                                "_ts": pub_dt,
+                            }
+                        )
+                    return _sort_and_format_results(items, max_results)
+            return []
+
+        return await asyncio.to_thread(_run)
+
+    async def _search_ddgs(
+        self,
+        query: str,
+        max_results: int,
+        *,
+        freshness: str | None = None,
+    ) -> dict[str, Any]:
+        region = _detect_region(query)
+        timelimit = _freshness_to_timelimit(freshness)
+
         def _run_ddgs() -> list[dict[str, str]]:
             with DDGS() as ddgs:
-                raw = list(ddgs.text(query, max_results=max_results))
+                if timelimit:
+                    raw = list(
+                        ddgs.text(
+                            query,
+                            region=region,
+                            timelimit=timelimit,
+                            max_results=max_results,
+                        )
+                    )
+                    if not raw and timelimit == "d":
+                        raw = list(
+                            ddgs.text(
+                                query,
+                                region=region,
+                                timelimit="w",
+                                max_results=max_results,
+                            )
+                        )
+                else:
+                    raw = list(ddgs.text(query, max_results=max_results))
             return [
                 {
                     "title": str(item.get("title", "")),
@@ -129,6 +584,158 @@ class WebIntegration:
 
         results = await asyncio.to_thread(_run_ddgs)
         return {"source": "duckduckgo", "results": results}
+
+    async def fetch_rss_feed(
+        self,
+        url: str,
+        *,
+        source_name: str = "",
+        limit: int = 15,
+    ) -> list[dict[str, Any]]:
+        try:
+            async with httpx.AsyncClient(
+                timeout=10.0,
+                follow_redirects=True,
+                headers=_BROWSER_HEADERS,
+            ) as client:
+                resp = await client.get(url)
+                resp.raise_for_status()
+            return _parse_rss_xml(
+                resp.content,
+                default_source=source_name,
+                limit=limit,
+                now=datetime.now(UTC),
+            )
+        except Exception:
+            logger.info("RSS fetch failed for '%s'", url, exc_info=True)
+            return []
+
+    async def fetch_news_digest(
+        self,
+        city: str,
+        *,
+        max_age_hours: int = 36,
+        per_section: int = 12,
+    ) -> dict[str, list[dict[str, Any]]]:
+        now = datetime.now(UTC)
+
+        async def _collect_feeds(
+            feeds: Sequence[tuple[str, str]],
+        ) -> list[dict[str, Any]]:
+            raw_buckets = await asyncio.gather(
+                *(
+                    self.fetch_rss_feed(url, source_name=name, limit=per_section)
+                    for name, url in feeds
+                ),
+                return_exceptions=True,
+            )
+            buckets = [b for b in raw_buckets if isinstance(b, list) and b]
+            items = _filter_recent_interleaved(
+                buckets,
+                now=now,
+                max_age_hours=max_age_hours,
+                limit=per_section,
+            )
+            if len(items) < 4:
+                items = _filter_recent_interleaved(
+                    buckets,
+                    now=now,
+                    max_age_hours=72,
+                    limit=per_section,
+                )
+            return items
+
+        async def _collect_city(target_city: str) -> list[dict[str, Any]]:
+            clean_city = target_city.strip(" \t\r\n'’\"")
+            if not clean_city:
+                return []
+
+            city_feeds: list[tuple[str, str]] = [
+                ("", url) for url in self._city_rss_urls
+            ]
+
+            async def _safe_search() -> dict[str, Any]:
+                try:
+                    return await self.search_news(
+                        clean_city,
+                        max_results=per_section,
+                        days=2,
+                        language="ru",
+                    )
+                except Exception:
+                    logger.warning(
+                        "City news fetch failed for '%s'", clean_city, exc_info=True
+                    )
+                    return {}
+
+            if city_feeds:
+                search_res, rss_items = await asyncio.gather(
+                    _safe_search(),
+                    _collect_feeds(city_feeds),
+                )
+            else:
+                search_res = await _safe_search()
+                rss_items = []
+
+            cutoff = now - timedelta(hours=72)
+            raw_search = list(search_res.get("results") or [])
+            city_stem = (
+                clean_city.lower()[:5] if len(clean_city) >= 5 else clean_city.lower()
+            )
+
+            combined: list[dict[str, Any]] = []
+            for item in [*rss_items, *raw_search]:
+                pub_dt = _parse_published_at(
+                    str(item.get("published_at") or ""), now=now
+                )
+                if pub_dt is not None and pub_dt < cutoff:
+                    continue
+                copy = dict(item)
+                copy["_ts"] = pub_dt
+                combined.append(copy)
+
+            def _city_rank(item: dict[str, Any]) -> tuple[bool, bool, float]:
+                text = f"{item.get('title', '')} {item.get('content', '')}".lower()
+                is_exact = bool(city_stem and city_stem in text)
+                has_desc = bool(str(item.get("content") or "").strip())
+                ts = item.get("_ts")
+                return (
+                    is_exact,
+                    has_desc,
+                    ts.timestamp() if isinstance(ts, datetime) else 0.0,
+                )
+
+            combined.sort(key=_city_rank, reverse=True)
+            return _sort_and_format_results(
+                combined,
+                per_section,
+                preserve_order=True,
+                dedup_by_title=True,
+            )
+
+        world_items, russia_items, city_items = await asyncio.gather(
+            _collect_feeds(_WORLD_RSS_FEEDS),
+            _collect_feeds(_RUSSIA_RSS_FEEDS),
+            _collect_city(city),
+        )
+
+        if not russia_items:
+            fallback_ru = await self.fetch_rss_feed(
+                f"{_GOOGLE_NEWS_RSS_NATION}?hl=ru&gl=RU&ceid=RU:ru",
+                limit=per_section,
+            )
+            russia_items = _filter_recent_interleaved(
+                [fallback_ru] if fallback_ru else [],
+                now=now,
+                max_age_hours=72,
+                limit=per_section,
+            )
+
+        return {
+            "world": world_items,
+            "russia": russia_items,
+            "city": city_items,
+        }
 
     async def fetch_url(self, url: str) -> dict[str, Any]:
         safe_url = await asyncio.to_thread(_validate_public_url, url)

@@ -23,8 +23,13 @@ def test_settings_properties(test_settings: Settings) -> None:
     multi_key_settings = Settings(
         bot_token="123:abc",
         openai_api_key=" gsk_one , gsk_two, gsk_one ",
+        city_rss_urls=" https://example.com/a.xml , https://example.com/b.xml , https://example.com/a.xml ",
     )
     assert multi_key_settings.openai_api_keys_list == ["gsk_one", "gsk_two"]
+    assert multi_key_settings.city_rss_urls_list == [
+        "https://example.com/a.xml",
+        "https://example.com/b.xml",
+    ]
 
 
 def test_dispatcher_bootstrap(test_settings: Settings) -> None:
@@ -34,6 +39,7 @@ def test_dispatcher_bootstrap(test_settings: Settings) -> None:
     assert "openai_client" in dp.workflow_data
     assert "assistant_service" in dp.workflow_data
     assert "forward_buffer" in dp.workflow_data
+    assert "briefing_service" in dp.workflow_data
     assert "memory_service" in dp.workflow_data
     assert "task_service" in dp.workflow_data
     assert "reminder_service" in dp.workflow_data
@@ -41,7 +47,7 @@ def test_dispatcher_bootstrap(test_settings: Settings) -> None:
     assert "weather_integration" in dp.workflow_data
     assert "code_runner" in dp.workflow_data
     assert "tool_registry" in dp.workflow_data
-    assert len(dp["tool_registry"].openai_schemas()) == 11
+    assert len(dp["tool_registry"].openai_schemas()) == 12
     assert [r.name for r in dp.sub_routers] == [
         "common_commands",
         "callbacks",

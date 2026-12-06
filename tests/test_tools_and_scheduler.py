@@ -16,9 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.embeddings.local import LocalEmbeddingService
 from app.models import Base
 from app.repositories.memory_repo import MemoryRepository
-from app.routers.common import reminders_command, tasks_command
+from app.routers.common import (
+    briefing_command,
+    reminders_command,
+    tasks_command,
+)
 from app.schemas.assistant import LLMCompletion, ToolCallInfo
 from app.services.assistant_service import AssistantService
+from app.services.briefing_service import BriefingService
 from app.services.memory_service import MemoryService
 from app.services.reminder_service import ReminderService
 from app.services.scheduler_service import SchedulerService
@@ -439,3 +444,119 @@ async def test_reminder_delay_minutes_and_local_command_formatting(
     await tasks_command(msg, task_svc)
     tasks_text = msg.answer.await_args.args[0]
     assert "06.12 21:30" in tasks_text
+
+
+async def test_briefing_service_includes_news_and_manual_command(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    reminder_svc = ReminderService(stage3_session_maker, timezone_name="Europe/Moscow")
+    await task_svc.add_task(101, "Проверить деплой", project="Kortex")
+
+    fake_weather = MagicMock()
+    fake_weather.get_brief_today_with_city = AsyncMock(
+        return_value=("🌤 <b>Погода (Москва):</b> -3°C", "Москва")
+    )
+
+    now = datetime.now(UTC)
+    fake_web = MagicMock()
+    fake_web.fetch_news_digest = AsyncMock(
+        return_value={
+            "world": [
+                {
+                    "title": "Саммит в Европе",
+                    "source": "Коммерсантъ Мир",
+                    "url": "https://example.com/w1",
+                    "published_at": now.isoformat(),
+                    "content": "Итоги переговоров.",
+                }
+            ],
+            "russia": [
+                {
+                    "title": "Индекс промышленности вырос",
+                    "source": "РБК",
+                    "url": "https://example.com/r1",
+                    "published_at": now.isoformat(),
+                    "content": "Данные за месяц.",
+                }
+            ],
+            "city": [
+                {
+                    "title": "Изменения маршрутов транспорта в Москве",
+                    "source": "Городской портал",
+                    "url": "https://example.com/c1",
+                    "published_at": now.isoformat(),
+                    "content": "График на 7 декабря.",
+                }
+            ],
+        }
+    )
+
+    llm = _ToolLLMClient(
+        [
+            LLMCompletion(
+                content=json.dumps(
+                    {
+                        "world": [
+                            {
+                                "title": "Саммит в Европе",
+                                "date": "07.12",
+                                "summary": "Стороны согласовали коммюнике.",
+                                "source": "Коммерсантъ",
+                                "url": "https://example.com/w1",
+                            }
+                        ],
+                        "russia": [
+                            {
+                                "title": "Рост промпроизводства",
+                                "date": "06.12",
+                                "summary": "Показатель прибавил 3%.",
+                                "source": "РБК",
+                                "url": "https://example.com/r1",
+                            }
+                        ],
+                        "city": [
+                            {
+                                "title": "Обновление маршрутов",
+                                "date": "06.12",
+                                "summary": "Изменения расписания 7 декабря.",
+                                "source": "Городской портал",
+                                "url": "https://example.com/c1",
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        ]
+    )
+
+    briefing = BriefingService(
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        weather_integration=fake_weather,
+        web_integration=fake_web,
+        llm_client=llm,
+        timezone_name="Europe/Moscow",
+        default_city="Moscow",
+    )
+
+    msg = MagicMock(spec=types.Message)
+    msg.from_user = SimpleNamespace(id=101)
+    placeholder = MagicMock()
+    placeholder.delete = AsyncMock()
+    msg.answer = AsyncMock(side_effect=[placeholder, MagicMock()])
+
+    await briefing_command(msg, briefing)
+
+    fake_web.fetch_news_digest.assert_awaited_once_with("Москва")
+    placeholder.delete.assert_awaited_once()
+    final_html = msg.answer.await_args_list[1].args[0]
+    assert "Утренний брифинг" in final_html
+    assert "Погода (Москва)" in final_html
+    assert "Проверить деплой" in final_html
+    assert "Свежие новости" in final_html
+    assert "<b>1. Саммит в Европе</b> <i>(07.12)</i>" in final_html
+    assert "<b>1. Обновление маршрутов</b> <i>(06.12)</i>" in final_html
+    assert '<a href="https://example.com/c1">Городской портал</a>' in final_html
+    assert "\n\n" in final_html

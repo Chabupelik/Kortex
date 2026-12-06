@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     timezone: str = "Europe/Moscow"
     default_city: str = "Moscow"
+    city_rss_urls: str = ""
     dialog_history_limit: int = 12
     dialog_history_max_chars: int = 6000
     tool_result_max_chars: int = 2800
@@ -63,6 +64,14 @@ class Settings(BaseSettings):
     @property
     def allowed_user_ids_list(self) -> list[int]:
         return [int(x.strip()) for x in self.allowed_user_ids.split(",") if x.strip()]
+
+    @property
+    def city_rss_urls_list(self) -> list[str]:
+        return list(
+            dict.fromkeys(
+                url.strip() for url in self.city_rss_urls.split(",") if url.strip()
+            )
+        )
 
 
 @lru_cache

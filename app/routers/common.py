@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import contextlib
 import html
+import logging
 
 from aiogram import Router, flags, types
 from aiogram.filters import Command, CommandStart
 
 from app.services.assistant_service import AssistantService
+from app.services.briefing_service import BriefingService
 from app.services.forward_buffer_service import ForwardBufferService
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
+from app.utils.telegram import answer_html_long
+
+logger = logging.getLogger(__name__)
 
 router = Router(name="common_commands")
 
@@ -20,7 +26,7 @@ async def start_command(message: types.Message) -> None:
         "<b>Kortex</b> на связи.\n"
         "Пиши текстом, кидай голосовые или пересылай пачки сообщений — "
         "помню диалог, веду заметки, задачи и напоминания.\n\n"
-        "Команды: /tasks, /reminders, /clear, /help",
+        "Команды: /briefing, /tasks, /reminders, /clear, /help",
     )
 
 
@@ -31,7 +37,8 @@ async def help_command(message: types.Message) -> None:
         "<b>Что умею:</b>\n"
         "• Текстовый и голосовой диалог (Whisper → LLM) с памятью диалога\n"
         "• Личная RAG-память о тебе, проектах и заметках (<code>pgvector</code> + FastEmbed)\n"
-        "• Проектные задачи (<code>/tasks</code>) и напоминания + утренний брифинг (<code>/reminders</code>)\n"
+        "• Утренний брифинг: погода, планы и свежие новости (<code>/briefing</code>)\n"
+        "• Проектные задачи (<code>/tasks</code>) и напоминания (<code>/reminders</code>)\n"
         "• Живой поиск в интернете, чтение ссылок и погода\n"
         "• Точные расчёты через изолированный Python\n"
         "• Чтение скриншотов/фото и документов (PDF, DOCX, PPTX, XLSX, код, логи)\n"
@@ -92,6 +99,34 @@ async def reminders_command(
         )
         lines.append(f"• <code>#{rem.id}</code> {when} — {html.escape(rem.text)}{cron}")
     await message.answer("\n".join(lines))
+
+
+@router.message(Command("briefing", "digest"))
+async def briefing_command(
+    message: types.Message,
+    briefing_service: BriefingService | None = None,
+) -> None:
+    if message.from_user is None:
+        return
+    if briefing_service is None:
+        await message.answer("Сервис брифинга не настроен.")
+        return
+
+    status_msg = await message.answer(
+        "⏳ Собираю брифинг: погода, планы и свежие новости..."
+    )
+    try:
+        digest_text = await briefing_service.build_digest_for_user(message.from_user.id)
+    except Exception:
+        logger.exception("Failed to build manual briefing")
+        with contextlib.suppress(Exception):
+            await status_msg.delete()
+        await message.answer("Не удалось собрать брифинг. Попробуй чуть позже.")
+        return
+
+    with contextlib.suppress(Exception):
+        await status_msg.delete()
+    await answer_html_long(message, digest_text)
 
 
 @router.message(Command("clear"))

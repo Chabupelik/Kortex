@@ -3,11 +3,13 @@ from __future__ import annotations
 import html
 import logging
 import re
-from typing import Literal
+from collections.abc import Awaitable, Callable
+from typing import Any, Literal
 
-from aiogram import types
+from aiogram import Bot, types
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import LinkPreviewOptions
 
 from app.schemas.assistant import UserContext
 
@@ -110,6 +112,45 @@ def split_message(
         remaining = remaining[split_at:].lstrip()
 
     return [chunk for chunk in chunks if chunk] or [text[:max_length]]
+
+
+async def _send_html_chunks(
+    send_fn: Callable[[str, ParseMode | None], Awaitable[Any]],
+    html_text: str,
+) -> None:
+    for chunk in split_message(html_text, max_length=TELEGRAM_MAX_MESSAGE_LENGTH):
+        try:
+            await send_fn(chunk, ParseMode.HTML)
+        except TelegramBadRequest:
+            logger.warning("Telegram HTML parse failed, falling back to plain text")
+            plain = html.unescape(re.sub(r"<[^>]+>", "", chunk))
+            for plain_chunk in split_message(
+                plain, max_length=TELEGRAM_MAX_MESSAGE_LENGTH
+            ):
+                await send_fn(plain_chunk, None)
+
+
+async def answer_html_long(message: types.Message, html_text: str) -> None:
+    preview_off = LinkPreviewOptions(is_disabled=True)
+    await _send_html_chunks(
+        lambda chunk, mode: message.answer(
+            chunk, parse_mode=mode, link_preview_options=preview_off
+        ),
+        html_text,
+    )
+
+
+async def send_bot_html_long(bot: Bot, chat_id: int, html_text: str) -> None:
+    preview_off = LinkPreviewOptions(is_disabled=True)
+    await _send_html_chunks(
+        lambda chunk, mode: bot.send_message(
+            chat_id=chat_id,
+            text=chunk,
+            parse_mode=mode,
+            link_preview_options=preview_off,
+        ),
+        html_text,
+    )
 
 
 async def answer_long(

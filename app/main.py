@@ -21,6 +21,7 @@ from app.integrations.web import WebIntegration
 from app.middlewares import AccessMiddleware, TypingMiddleware
 from app.routers import setup_routers
 from app.services.assistant_service import AssistantService, LLMClientProtocol
+from app.services.briefing_service import BriefingService
 from app.services.code_runner_service import CodeRunnerService
 from app.services.forward_buffer_service import ForwardBufferService
 from app.services.memory_service import MemoryService
@@ -57,7 +58,10 @@ def create_container(
     memory_service = MemoryService(session_maker=maker, embedder=embedding_service)
     task_service = TaskService(session_maker=maker, timezone_name=cfg.timezone)
     reminder_service = ReminderService(session_maker=maker, timezone_name=cfg.timezone)
-    web_integration = WebIntegration(tavily_api_key=cfg.tavily_api_key)
+    web_integration = WebIntegration(
+        tavily_api_key=cfg.tavily_api_key,
+        city_rss_urls=cfg.city_rss_urls_list,
+    )
     weather_integration = WeatherIntegration(
         default_city=cfg.default_city,
         timezone_name=cfg.timezone,
@@ -85,6 +89,15 @@ def create_container(
         router_model=cfg.openai_router_model,
     )
     forward_buffer = ForwardBufferService(timezone_name=cfg.timezone)
+    briefing_service = BriefingService(
+        reminder_service=reminder_service,
+        task_service=task_service,
+        weather_integration=weather_integration,
+        web_integration=web_integration,
+        llm_client=llm_client,
+        timezone_name=cfg.timezone,
+        default_city=cfg.default_city,
+    )
     return {
         "settings": cfg,
         "openai_client": llm_client,
@@ -97,6 +110,7 @@ def create_container(
         "tool_registry": tool_registry,
         "assistant_service": assistant_service,
         "forward_buffer": forward_buffer,
+        "briefing_service": briefing_service,
     }
 
 
@@ -157,6 +171,8 @@ async def main() -> None:
         morning_digest_enabled=settings.morning_digest_enabled,
         morning_digest_cron=settings.morning_digest_cron,
         weather_integration=container["weather_integration"],
+        briefing_service=container["briefing_service"],
+        default_city=settings.default_city,
     )
 
     try:
@@ -164,6 +180,9 @@ async def main() -> None:
         await bot.delete_webhook(drop_pending_updates=True)
         await bot.set_my_commands(
             [
+                BotCommand(
+                    command="briefing", description="Брифинг: погода, планы и новости"
+                ),
                 BotCommand(command="reminders", description="Активные напоминания"),
                 BotCommand(command="tasks", description="Открытые задачи"),
                 BotCommand(command="clear", description="Очистить контекст диалога"),

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -10,7 +10,30 @@ from app.tools.registry import ToolContext, ToolRegistry
 
 
 class WebSearchArgs(BaseModel):
-    query: str = Field(description="Search query")
+    query: str = Field(description="Clean web search query")
+    max_results: int = Field(default=5, ge=1, le=8, description="Max results")
+    freshness: Literal["day", "week", "month"] | None = Field(
+        default=None,
+        description="Optional recency filter: 'day', 'week', or 'month'",
+    )
+
+
+class NewsSearchArgs(BaseModel):
+    query: str = Field(
+        description=(
+            "Clean topic, keywords, or city name (no filler words like 'latest' or 'news')"
+        )
+    )
+    days: int = Field(
+        default=2,
+        ge=1,
+        le=30,
+        description="How many recent days to cover (default 2 for fresh news)",
+    )
+    language: Literal["ru", "en"] = Field(
+        default="ru",
+        description="News feed language ('ru' or 'en')",
+    )
     max_results: int = Field(default=5, ge=1, le=8, description="Max results")
 
 
@@ -33,7 +56,23 @@ def register_web_tools(
         args: WebSearchArgs,
     ) -> dict[str, Any]:
         _ = ctx
-        return await web_integration.search(args.query, max_results=args.max_results)
+        return await web_integration.search(
+            args.query,
+            max_results=args.max_results,
+            freshness=args.freshness,
+        )
+
+    async def _search_news(
+        ctx: ToolContext,
+        args: NewsSearchArgs,
+    ) -> dict[str, Any]:
+        _ = ctx
+        return await web_integration.search_news(
+            args.query,
+            max_results=args.max_results,
+            days=args.days,
+            language=args.language,
+        )
 
     async def _fetch_url(
         ctx: ToolContext,
@@ -51,9 +90,16 @@ def register_web_tools(
 
     registry.register(
         name="web_search",
-        description="Search the web for fresh info.",
+        description="General web search for docs, facts, and articles.",
         args_schema=WebSearchArgs,
         handler=_web_search,
+        domain="web",
+    )
+    registry.register(
+        name="search_news",
+        description="Search fresh breaking news and recent events by clean topic or city.",
+        args_schema=NewsSearchArgs,
+        handler=_search_news,
         domain="web",
     )
     registry.register(

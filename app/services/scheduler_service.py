@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 import logging
 from collections.abc import Iterable
-from datetime import UTC, datetime, time, tzinfo
+from datetime import UTC, datetime, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
@@ -11,8 +11,10 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from app.integrations.weather import WeatherIntegration
+from app.services.briefing_service import BriefingService
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
+from app.utils.telegram import send_bot_html_long
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +31,19 @@ class SchedulerService:
         morning_digest_enabled: bool = True,
         morning_digest_cron: str = "0 8 * * *",
         weather_integration: WeatherIntegration | None = None,
+        briefing_service: BriefingService | None = None,
+        default_city: str = "Moscow",
     ) -> None:
         self._bot = bot
         self._reminder_service = reminder_service
         self._task_service = task_service
-        self._weather = weather_integration
+        self._briefing = briefing_service or BriefingService(
+            reminder_service=reminder_service,
+            task_service=task_service,
+            weather_integration=weather_integration,
+            timezone_name=timezone_name,
+            default_city=default_city,
+        )
         self._user_ids = list(dict.fromkeys(allowed_user_ids))
         self._tz = self._resolve_timezone(timezone_name)
         self._poll_seconds = max(5, poll_seconds)
@@ -104,50 +114,14 @@ class SchedulerService:
 
     async def send_morning_digest(self) -> None:
         now = datetime.now(self._tz)
-        day_start = datetime.combine(now.date(), time.min, tzinfo=self._tz)
-        day_end = datetime.combine(now.date(), time.max, tzinfo=self._tz)
-
-        weather_line = await self._weather.format_brief_today() if self._weather else ""
+        shared_context = await self._briefing.prepare_shared_context(now)
         for user_id in self._user_ids:
             try:
-                reminders = await self._reminder_service.get_reminders_between(
-                    user_id, day_start, day_end
+                text = await self._briefing.build_digest_for_user(
+                    user_id,
+                    now=now,
+                    shared_context=shared_context,
                 )
-                tasks = await self._task_service.list_tasks(
-                    user_id, status="pending", limit=10
-                )
-                text = self._format_digest(now, reminders, tasks, weather_line)
-                await self._bot.send_message(chat_id=user_id, text=text)
+                await send_bot_html_long(self._bot, user_id, text)
             except Exception:
                 logger.exception("Failed to send morning digest to user_id=%s", user_id)
-
-    def _format_digest(
-        self,
-        now: datetime,
-        reminders: list,
-        tasks: list,
-        weather_line: str = "",
-    ) -> str:
-        lines = [f"☀️ <b>Утренний брифинг ({now.strftime('%d.%m.%Y')}):</b>"]
-        if weather_line:
-            lines.append(f"\n{weather_line}")
-
-        if reminders:
-            lines.append("\n<b>Напоминания на сегодня:</b>")
-            for rem in reminders:
-                local_dt = rem.run_at.astimezone(self._tz)
-                lines.append(
-                    f"• {local_dt.strftime('%H:%M')} — {html.escape(rem.text)}"
-                )
-        else:
-            lines.append("\nНапоминаний на сегодня нет.")
-
-        if tasks:
-            lines.append("\n<b>Актуальные задачи:</b>")
-            for task in tasks:
-                proj = f"[{html.escape(task.project)}] " if task.project else ""
-                lines.append(f"• {proj}{html.escape(task.title)}")
-        else:
-            lines.append("\nОткрытых задач нет.")
-
-        return "\n".join(lines)

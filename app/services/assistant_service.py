@@ -229,9 +229,13 @@ class AssistantService:
         lines = [
             "Ты Kortex — личный ИИ-ассистент.",
             (
-                "Стиль: на «ты», живо и по умолчанию максимально кратко (1–2 фразы "
-                "или «Да/Нет»), а в серьёзных темах (код, медицина, право, расчёты) "
-                "структурно и без выдумок."
+                "Стиль: на «ты», как живой умный собеседник, без официоза и дежурных "
+                "ИИ-извинений (избегай сухих отписок вроде «Прости, не надо было...», "
+                "«Извини, если...»). Если пользователь шутит, рофлит, подкалывает или "
+                "присылает переписку с иронией — лови контекст и подыгрывай с лёгким "
+                "юмором, иронией или самоиронией, а не оправдывайся. По умолчанию "
+                "отвечай лаконично (1–3 живые фразы без воды), а в серьёзных темах "
+                "(код, медицина, право, расчёты) — структурно и строго без выдумок."
             ),
             (
                 "ВАЖНО — действия ТОЛЬКО через tools: без вызова инструмента в БД "
@@ -251,9 +255,13 @@ class AssistantService:
                 'Задачи и прочее: поручения без времени → manage_tasks(action="add"), '
                 "через N минут/часов → set_reminder(delay_minutes=...), точное "
                 "время/cron → set_reminder(run_at / repeat_cron); в списке задач и "
-                "напоминаний пиши #id. Не угадывай погоду (get_weather), свежие факты "
-                "(web_search), URL (fetch_url), математику/даты (run_python). "
-                "Вызывай СТРОГО точные имена из tools."
+                "напоминаний пиши #id. Не угадывай погоду (get_weather), свежие новости "
+                "и события (search_news — передавай чистые ключевые слова или город без "
+                "слов вроде «загугли/последние/новости», опирайся на самые свежие "
+                "published_at), остальной поиск (web_search), URL (fetch_url), "
+                "математику/даты (run_python). При ответе на [Пересланные сообщения] "
+                "различай участников и реагируй на тон переписки. Вызывай СТРОГО точные "
+                "имена из tools."
             ),
             (
                 f"Сейчас ({self._timezone_name}): "
@@ -391,10 +399,14 @@ class AssistantService:
             effective_user_id, history_repo
         )
 
+        reply_to_text = user_context.reply_to_text if user_context is not None else None
         rag_context = ""
         if self._memory_service is not None and effective_user_id is not None:
+            rag_query = "\n".join(
+                part for part in (cleaned, reply_to_text, extra_context) if part
+            )[:1000]
             rag_context = await self._memory_service.format_context_memories(
-                effective_user_id, cleaned
+                effective_user_id, rag_query
             )
 
         context_blocks: list[str] = []
@@ -407,8 +419,8 @@ class AssistantService:
                 else extra_context
             )
             saved_blocks.append(compact_extra)
-        if user_context is not None and user_context.reply_to_text:
-            reply_block = f"[Ответ на сообщение]:\n{user_context.reply_to_text}"
+        if reply_to_text:
+            reply_block = f"[Ответ на сообщение]:\n{reply_to_text}"
             context_blocks.append(reply_block)
             saved_blocks.append(reply_block)
         context_blocks.append(cleaned)
@@ -463,9 +475,7 @@ class AssistantService:
                 history_messages=history_messages,
                 rag_context=rag_context,
                 extra_context=extra_context,
-                reply_to_text=(
-                    user_context.reply_to_text if user_context is not None else None
-                ),
+                reply_to_text=reply_to_text,
             )
             logger.info(
                 "Intent router domains=%s must_call_tool=%s",
@@ -484,6 +494,7 @@ class AssistantService:
                         if must_call_tool:
                             first_step_tool_choice = "required"
 
+        chat_temperature = 0.65 if tool_schemas is None else 0.3
         tool_calls_used = 0
         for step in range(self._max_tool_iterations):
             step_tool_choice = first_step_tool_choice if step == 0 else None
@@ -492,6 +503,7 @@ class AssistantService:
                 tool_schemas=tool_schemas,
                 model_override=model_override,
                 tool_choice=step_tool_choice,
+                temperature=chat_temperature if step == 0 else 0.35,
             )
             if not completion.tool_calls:
                 reply_text = (completion.content or "").strip()
@@ -677,7 +689,8 @@ class AssistantService:
             "Ты маршрутизатор инструментов Kortex. Верни ТОЛЬКО валидный JSON вида:\n"
             '{"domains": ["..."], "must_call_tool": true}\n\n'
             "Доступные домены:\n" + "\n".join(domain_lines) + "\n\nПравила:\n"
-            "- Обычная беседа, вопрос уже по приложенному тексту или ответ УЖЕ есть "
+            "- Обычная беседа, шутка/рофл/комментарий к пересланным сообщениям, "
+            "вопрос уже по приложенному тексту или ответ УЖЕ есть "
             'в «Авто-память» / диалоге → {"domains": [], "must_call_tool": false}.\n'
             "- Просьба сохранить/найти/изменить/удалить факт, задачу или напоминание "
             "(включая короткие ссылки на прошлый список: «удали первую», «и вторую», "
@@ -737,11 +750,13 @@ class AssistantService:
         tool_schemas: list[dict[str, Any]] | None,
         model_override: str | None,
         tool_choice: str | None = None,
+        temperature: float = 0.3,
     ) -> LLMCompletion:
         try:
             return await self._llm.chat_completion(
                 messages=messages,
                 tools=tool_schemas,
+                temperature=temperature,
                 model_override=model_override,
                 tool_choice=tool_choice,
             )

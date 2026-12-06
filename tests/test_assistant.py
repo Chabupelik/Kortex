@@ -593,3 +593,38 @@ async def test_rate_limit_fast_fail_in_router_and_user_message() -> None:
         "Лимит запросов или токенов API (429). Попробуй через 11m54s.",
         parse_mode=None,
     )
+
+
+async def test_casual_banter_uses_livelier_temperature_and_anti_apology_prompt() -> (
+    None
+):
+    class _DummyToolArgs(BaseModel):
+        query: str = Field(description="Query")
+
+    registry = ToolRegistry()
+
+    async def _noop(ctx: ToolContext, args: _DummyToolArgs) -> dict[str, Any]:
+        _ = (ctx, args)
+        return {"ok": True}
+
+    registry.register("web_search", "Search", _DummyToolArgs, _noop, domain="web")
+
+    llm = _BadRequestLLMClient(
+        [
+            LLMCompletion(content='{"domains": [], "must_call_tool": false}'),
+            LLMCompletion(content="Да ладно, 18 в профиле — ещё не пенсия."),
+        ]
+    )
+    svc = AssistantService(llm, tool_registry=registry, enable_intent_router=True)
+    reply = await svc.generate_reply(
+        "че ж ты так",
+        user_id=101,
+        extra_context='[Пересланные сообщения]:\n1. [XO-XO]: "Ей 18", звучит по-старперски',
+    )
+
+    assert "18" in reply.text
+    assert llm.calls[1]["tools"] is None
+    assert llm.calls[1]["temperature"] == 0.65
+    system_prompt = llm.calls[1]["messages"][0]["content"]
+    assert "рофлит" in system_prompt
+    assert "search_news" in system_prompt

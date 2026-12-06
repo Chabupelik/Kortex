@@ -7,6 +7,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+
 _GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 
@@ -159,9 +160,12 @@ class WeatherIntegration:
                 }
             )
 
+        display_city = (
+            str(loc.get("name") or target_city).strip(" \t\r\n'’\"") or target_city
+        )
         return {
             "status": "ok",
-            "city": loc.get("name", target_city),
+            "city": display_city,
             "country": loc.get("country", ""),
             "current": {
                 "temp_c": current.get("temperature_2m"),
@@ -174,13 +178,7 @@ class WeatherIntegration:
             "daily": forecast,
         }
 
-    async def format_brief_today(self) -> str:
-        try:
-            data = await self.get_weather(days=1)
-        except Exception:
-            logger.warning("Failed to fetch weather for morning digest", exc_info=True)
-            return ""
-
+    def format_brief_from_data(self, data: dict[str, Any]) -> str:
         if data.get("status") != "ok":
             return ""
 
@@ -199,3 +197,21 @@ class WeatherIntegration:
             f"(ощущается {cur['feels_like_c']}°C), {cur['condition']}, "
             f"ветер {cur['wind_ms']} м/с{day_part}"
         )
+
+    async def get_brief_today_with_city(self) -> tuple[str, str]:
+        try:
+            data = await self.get_weather(days=1)
+        except Exception:
+            logger.warning("Failed to fetch weather for morning digest", exc_info=True)
+            return "", self._default_city
+
+        if data.get("status") != "ok":
+            return "", self._default_city
+
+        return self.format_brief_from_data(data), str(
+            data.get("city") or self._default_city
+        )
+
+    async def format_brief_today(self) -> str:
+        brief, _ = await self.get_brief_today_with_city()
+        return brief
