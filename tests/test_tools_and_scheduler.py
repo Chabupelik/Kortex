@@ -10,10 +10,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiogram import Bot, types
 from pydantic import BaseModel, Field
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.embeddings.local import LocalEmbeddingService
 from app.models import Base
+from app.repositories.memory_repo import MemoryRepository
 from app.routers.common import reminders_command, tasks_command
 from app.schemas.assistant import LLMCompletion, ToolCallInfo
 from app.services.assistant_service import AssistantService
@@ -160,6 +162,25 @@ async def test_memory_service_save_hybrid_search_and_auto_rag(
     assert "Аня" in personal_rag
     assert "18" in personal_rag
     assert "[#" in personal_rag
+
+
+async def test_memory_repo_postgres_sql_avoids_setweight_cast_error() -> None:
+    fake_result = MagicMock()
+    fake_result.all.return_value = []
+    fake_session = MagicMock()
+    fake_session.execute = AsyncMock(return_value=fake_result)
+
+    repo = MemoryRepository(fake_session)
+    await repo._search_postgres(
+        user_id=101,
+        query_text="какие-то задачи и девушка",
+        query_embedding=[0.0] * 384,
+        limit=5,
+    )
+    stmt = fake_session.execute.await_args.args[0]
+    compiled_sql = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "ts_rank(to_tsvector(" in compiled_sql
+    assert "setweight" not in compiled_sql.lower()
 
 
 async def test_memory_update_and_delete_tools(

@@ -280,7 +280,8 @@ async def test_assistant_recovers_from_tool_validation_bad_request() -> None:
     reply = await assistant.generate_reply("Когда у меня др?", user_id=101)
     assert reply.text == "У тебя ДР 23 октября."
     assert reply.tool_calls_used == 1
-    assert "search_memory" in llm_retry.calls[1]["messages"][0]["content"]
+    assert "search_memory" in llm_retry.calls[1]["messages"][-1]["content"]
+    assert llm_retry.calls[1]["messages"][-1]["role"] == "user"
 
     llm_fallback = _BadRequestLLMClient(
         [

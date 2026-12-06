@@ -598,19 +598,23 @@ class AssistantService:
                 exc,
             )
             allowed = ", ".join(_extract_tool_names(tool_schemas))
-            retry_messages = _with_system_suffix(
-                messages,
-                (
-                    f"[СИСТЕМНАЯ ПОПРАВКА]: Предыдущий вызов инструмента отклонён ({exc}). "
-                    f"Вызывай СТРОГО точное имя из списка: {allowed} с валидным JSON "
-                    "по схеме, либо ответь текстом без вызова инструментов."
-                ),
-            )
+            retry_messages = [
+                *messages,
+                {
+                    "role": "user",
+                    "content": (
+                        f"[Техническая ошибка вызова инструмента: {exc}. "
+                        f"Выбери точное имя ТОЛЬКО из списка: {allowed} и передай "
+                        "все обязательные поля по JSON-схеме, либо ответь текстом "
+                        "без вызова инструмента.]"
+                    ),
+                },
+            ]
             try:
                 return await self._llm.chat_completion(
                     messages=retry_messages,
                     tools=tool_schemas,
-                    temperature=0.0,
+                    temperature=0.2,
                     model_override=model_override,
                 )
             except BadRequestError as exc2:
@@ -624,9 +628,10 @@ class AssistantService:
                 plain_messages = _with_system_suffix(
                     _messages_without_tool_roles(messages),
                     (
-                        "[СИСТЕМНАЯ ПОПРАВКА]: Инструменты в этом шаге отключены. "
-                        "Ответь пользователю текстом на основе доступных данных или "
-                        "честно сообщи, если сведений недостаточно."
+                        "[Технический сбой вызова инструмента на этом ходе. "
+                        "НИКОГДА не говори пользователю, что «инструменты отключены» "
+                        "или «нет доступа к инструментам» — если нужных данных нет "
+                        "в переписке, просто попроси повторить или переформулировать запрос.]"
                     ),
                 )
                 return await self._llm.chat_completion(

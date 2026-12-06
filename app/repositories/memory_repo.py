@@ -28,7 +28,7 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
 
 
 def _build_or_tsquery(query_text: str) -> str:
-    tokens = [re.sub(r"[^\w]", "", t.lower()) for t in query_text.split()]
+    tokens = re.findall(r"[0-9a-zа-яё]+", query_text.lower())
     unique_terms = list(dict.fromkeys(t for t in tokens if len(t) >= 2))[:12]
     return " | ".join(unique_terms)
 
@@ -148,12 +148,14 @@ class MemoryRepository(BaseRepository[Memory]):
         if or_expr:
             fts_score = func.coalesce(
                 func.ts_rank(
-                    func.setweight(func.to_tsvector("russian", Memory.content), "A"),
+                    func.to_tsvector("russian", Memory.content),
                     func.to_tsquery("russian", or_expr),
                 ),
                 0.0,
             )
-            hybrid_expr = vec_score + 0.25 * func.least(fts_score, 1.0) + exact_boost
+            hybrid_expr = (
+                vec_score + 0.25 * func.least(10.0 * fts_score, 1.0) + exact_boost
+            )
         else:
             hybrid_expr = vec_score + exact_boost
 
