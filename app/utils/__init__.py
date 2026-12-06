@@ -1,5 +1,3 @@
-"""Shared helper utilities."""
-
 from app.utils.telegram import (
     answer_long,
     build_user_context,

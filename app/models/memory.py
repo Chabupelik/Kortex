@@ -13,8 +13,6 @@ TagsColumnType = ARRAY(String(64)).with_variant(JSON(), "sqlite")
 
 
 class Memory(TimestampMixin, Base):
-    """Long-term semantic memory entry backed by pgvector embeddings."""
-
     __tablename__ = "memories"
     __table_args__ = (
         Index(

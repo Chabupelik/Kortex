@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy import delete, select
+
+from app.models.task import Task
+from app.repositories.base import BaseRepository
+
+
+class TaskRepository(BaseRepository[Task]):
+    model = Task
+
+    async def create_task(
+        self,
+        user_id: int,
+        title: str,
+        project: str | None = None,
+        deadline: datetime | None = None,
+    ) -> Task:
+        task = Task(
+            user_id=user_id,
+            title=title,
+            project=project,
+            deadline=deadline,
+        )
+        self.add(task)
+        await self.flush()
+        return task
+
+    async def list_tasks(
+        self,
+        user_id: int,
+        project: str | None = None,
+        status: str | None = "pending",
+        limit: int = 20,
+    ) -> list[Task]:
+        stmt = select(Task).where(Task.user_id == user_id)
+        if status and status != "all":
+            stmt = stmt.where(Task.status == status)
+        if project:
+            stmt = stmt.where(Task.project.ilike(project.strip()))
+        stmt = stmt.order_by(Task.deadline.asc().nulls_last(), Task.id.desc()).limit(
+            limit
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def complete_task(self, user_id: int, task_id: int) -> Task | None:
+        stmt = select(Task).where(Task.id == task_id, Task.user_id == user_id)
+        result = await self.session.execute(stmt)
+        task = result.scalar_one_or_none()
+        if task is None:
+            return None
+        task.status = "done"
+        task.completed_at = datetime.now(UTC)
+        await self.flush()
+        return task
+
+    async def delete_task(self, user_id: int, task_id: int) -> bool:
+        stmt = delete(Task).where(Task.id == task_id, Task.user_id == user_id)
+        result = await self.session.execute(stmt)
+        return bool(getattr(result, "rowcount", 0))

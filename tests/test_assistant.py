@@ -158,7 +158,7 @@ async def test_routers_commands_and_chat() -> None:
     assert "Kortex" in msg.answer.await_args.args[0]
 
     await help_command(msg)
-    assert "Голосовые" in msg.answer.await_args.args[0]
+    assert "голосовой диалог" in msg.answer.await_args.args[0]
 
     msg.answer.reset_mock()
     await handle_text_message(msg, service)
@@ -171,7 +171,6 @@ async def test_routers_commands_and_chat() -> None:
     assert "Старое сообщение" in sent_user
     assert "Привет" in sent_user
 
-    # Voice handler
     fake_llm.completions = [LLMCompletion(content="Принял голосовое.")]
     bot = MagicMock(spec=Bot)
 

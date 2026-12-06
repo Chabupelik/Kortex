@@ -1,5 +1,3 @@
-"""Pydantic schemas and DTOs."""
-
 from app.schemas.assistant import (
     AssistantReply,
     LLMCompletion,

@@ -14,11 +14,22 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.db.database import async_session_maker, engine
 from app.db.redis_client import close_redis_client
+from app.embeddings.local import EmbeddingProviderProtocol, LocalEmbeddingService
 from app.integrations.openai_client import OpenAIClient
-from app.middlewares import AccessMiddleware, DbSessionMiddleware, TypingMiddleware
+from app.middlewares import AccessMiddleware, TypingMiddleware
 from app.routers import setup_routers
 from app.services.assistant_service import AssistantService, LLMClientProtocol
 from app.services.forward_buffer_service import ForwardBufferService
+from app.services.memory_service import MemoryService
+from app.services.reminder_service import ReminderService
+from app.services.scheduler_service import SchedulerService
+from app.services.task_service import TaskService
+from app.tools import (
+    ToolRegistry,
+    register_memory_tools,
+    register_reminder_tools,
+    register_task_tools,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,21 +37,44 @@ logger = logging.getLogger(__name__)
 def create_container(
     settings: Settings | None = None,
     openai_client: LLMClientProtocol | None = None,
+    session_maker: async_sessionmaker[AsyncSession] | None = None,
+    embedder: EmbeddingProviderProtocol | None = None,
 ) -> dict[str, Any]:
-    """Assemble application dependencies for Dispatcher injection."""
     cfg = settings or get_settings()
+    maker = session_maker or async_session_maker
     llm_client: LLMClientProtocol = openai_client or OpenAIClient(cfg)
+    embedding_service: EmbeddingProviderProtocol = embedder or LocalEmbeddingService(
+        model_name=cfg.embedding_model,
+        cache_dir=cfg.embedding_cache_dir,
+    )
+
+    memory_service = MemoryService(session_maker=maker, embedder=embedding_service)
+    task_service = TaskService(session_maker=maker, timezone_name=cfg.timezone)
+    reminder_service = ReminderService(session_maker=maker, timezone_name=cfg.timezone)
+
+    tool_registry = ToolRegistry(max_result_chars=cfg.tool_result_max_chars)
+    register_memory_tools(tool_registry, memory_service)
+    register_task_tools(tool_registry, task_service)
+    register_reminder_tools(tool_registry, reminder_service)
+
     assistant_service = AssistantService(
         llm_client=llm_client,
         timezone_name=cfg.timezone,
         default_city=cfg.default_city,
         history_limit=cfg.dialog_history_limit,
         history_max_chars=cfg.dialog_history_max_chars,
+        session_maker=maker,
+        memory_service=memory_service,
+        tool_registry=tool_registry,
     )
     forward_buffer = ForwardBufferService(timezone_name=cfg.timezone)
     return {
         "settings": cfg,
         "openai_client": llm_client,
+        "memory_service": memory_service,
+        "task_service": task_service,
+        "reminder_service": reminder_service,
+        "tool_registry": tool_registry,
         "assistant_service": assistant_service,
         "forward_buffer": forward_buffer,
     }
@@ -51,8 +85,7 @@ def create_dispatcher(
     container: dict[str, Any] | None = None,
     session_maker: async_sessionmaker[AsyncSession] | None = None,
 ) -> Dispatcher:
-    """Build and configure the aiogram Dispatcher with middlewares and routers."""
-    deps = container or create_container(settings)
+    deps = container or create_container(settings=settings, session_maker=session_maker)
     cfg: Settings = deps["settings"]
 
     dp = Dispatcher(storage=MemoryStorage())
@@ -60,20 +93,15 @@ def create_dispatcher(
         dp[key] = value
 
     access_mw = AccessMiddleware(cfg.allowed_user_ids_list)
-    db_mw = DbSessionMiddleware(session_maker or async_session_maker)
-
     dp.message.outer_middleware(access_mw)
     dp.callback_query.outer_middleware(access_mw)
     dp.message.middleware(TypingMiddleware())
-    dp.message.middleware(db_mw)
-    dp.callback_query.middleware(db_mw)
 
     setup_routers(dp)
     return dp
 
 
 async def main() -> None:
-    """Application entrypoint for the Kortex Telegram bot."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
@@ -99,12 +127,24 @@ async def main() -> None:
     dp = create_dispatcher(settings=settings, container=container)
     openai_client = container["openai_client"]
     forward_buffer: ForwardBufferService = container["forward_buffer"]
+    scheduler = SchedulerService(
+        bot=bot,
+        reminder_service=container["reminder_service"],
+        task_service=container["task_service"],
+        allowed_user_ids=settings.allowed_user_ids_list,
+        timezone_name=settings.timezone,
+        poll_seconds=settings.reminder_poll_seconds,
+        morning_digest_enabled=settings.morning_digest_enabled,
+        morning_digest_cron=settings.morning_digest_cron,
+    )
 
     try:
         logger.info("Starting Kortex Telegram bot...")
         await bot.delete_webhook(drop_pending_updates=True)
+        scheduler.start()
         await dp.start_polling(bot)
     finally:
+        scheduler.stop()
         await forward_buffer.stop()
         if isinstance(openai_client, OpenAIClient):
             await openai_client.close()

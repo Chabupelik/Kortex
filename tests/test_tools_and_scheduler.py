@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiogram import Bot, types
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.models import Base
+from app.routers.common import reminders_command, tasks_command
+from app.schemas.assistant import LLMCompletion, ToolCallInfo
+from app.services.assistant_service import AssistantService
+from app.services.memory_service import MemoryService
+from app.services.reminder_service import ReminderService
+from app.services.scheduler_service import SchedulerService
+from app.services.task_service import TaskService
+from app.tools import (
+    ToolContext,
+    ToolRegistry,
+    register_memory_tools,
+    register_reminder_tools,
+    register_task_tools,
+)
+
+
+class _DeterministicEmbedder:
+    async def embed_passage(self, text: str) -> list[float]:
+        return self._vec(text)
+
+    async def embed_query(self, text: str) -> list[float]:
+        return self._vec(text)
+
+    @staticmethod
+    def _vec(text: str) -> list[float]:
+        lowered = text.lower()
+        return [
+            1.0 if "spake2" in lowered or "крипт" in lowered else 0.0,
+            1.0 if "wispr" in lowered or "сертификат" in lowered else 0.0,
+            1.0 if "vps" in lowered or "порт" in lowered else 0.0,
+        ] + [0.0] * 381
+
+
+class _ToolLLMClient:
+    def __init__(self, completions: list[LLMCompletion]) -> None:
+        self.completions = list(completions)
+        self.calls: list[dict[str, Any]] = []
+
+    async def chat_completion(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 0.3,
+    ) -> LLMCompletion:
+        self.calls.append({"messages": messages, "tools": tools})
+        if self.completions:
+            return self.completions.pop(0)
+        return LLMCompletion(content="Готово")
+
+    async def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        filename: str = "voice.ogg",
+        language: str = "ru",
+    ) -> str:
+        return ""
+
+
+@pytest.fixture
+async def stage3_session_maker() -> AsyncGenerator[
+    async_sessionmaker[AsyncSession], None
+]:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_maker = async_sessionmaker(engine, expire_on_commit=False)
+    yield session_maker
+    await engine.dispose()
+
+
+async def test_tool_registry_schemas_validation_and_truncation() -> None:
+    class _DemoArgs(BaseModel):
+        query: str = Field(description="Query text")
+
+    registry = ToolRegistry(max_result_chars=220)
+
+    async def _handler(ctx: ToolContext, args: _DemoArgs) -> dict[str, Any]:
+        return {"user_id": ctx.user_id, "payload": "a" * 500}
+
+    registry.register("demo", "Demo tool", _DemoArgs, _handler)
+    schemas = registry.openai_schemas()
+    assert schemas[0]["function"]["name"] == "demo"
+    assert "title" not in schemas[0]["function"]["parameters"]
+
+    bad = await registry.execute("demo", "{}", ToolContext(user_id=101))
+    assert "validation_error" in bad
+
+    truncated = await registry.execute(
+        "demo", '{"query": "ok"}', ToolContext(user_id=101)
+    )
+    assert truncated.endswith("...[truncated]")
+    assert len(truncated) <= 235
+
+
+async def test_memory_service_save_hybrid_search_and_auto_rag(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    embedder = _DeterministicEmbedder()
+    memory_svc = MemoryService(stage3_session_maker, embedder)
+
+    await memory_svc.save_memory(
+        user_id=101,
+        content="Добавить pinning сертификата в Wispr",
+        category="Wispr",
+        tags=["security", "tls"],
+    )
+    await memory_svc.save_memory(
+        user_id=101,
+        content="Контейнер x-ui на VPS слушает порт 2053",
+        category="VPS",
+        tags=["docker"],
+    )
+
+    hits = await memory_svc.search_memories(
+        user_id=101, query="порт на VPS", limit=5, min_score=0.3
+    )
+    assert len(hits) >= 1
+    assert "2053" in hits[0].content
+
+    rag_block = await memory_svc.format_context_memories(
+        user_id=101, query="порт VPS", min_score=0.3
+    )
+    assert "2053" in rag_block
+
+
+async def test_brain_dump_tool_calling_and_commands(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    embedder = _DeterministicEmbedder()
+    memory_svc = MemoryService(stage3_session_maker, embedder)
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    reminder_svc = ReminderService(stage3_session_maker, timezone_name="Europe/Moscow")
+
+    registry = ToolRegistry(max_result_chars=2800)
+    register_memory_tools(registry, memory_svc)
+    register_task_tools(registry, task_svc)
+    register_reminder_tools(registry, reminder_svc)
+
+    llm = _ToolLLMClient(
+        [
+            LLMCompletion(
+                tool_calls=[
+                    ToolCallInfo(
+                        id="t1",
+                        name="save_memory",
+                        arguments=json.dumps(
+                            {
+                                "content": "Идея про SPAKE2",
+                                "category": "Crypto",
+                                "tags": ["spake2"],
+                            }
+                        ),
+                    ),
+                    ToolCallInfo(
+                        id="t2",
+                        name="manage_tasks",
+                        arguments=json.dumps(
+                            {
+                                "action": "add",
+                                "title": "Проверить скрипт самоуничтожения",
+                                "project": "Kortex",
+                            }
+                        ),
+                    ),
+                    ToolCallInfo(
+                        id="t3",
+                        name="set_reminder",
+                        arguments=json.dumps(
+                            {
+                                "text": "Проверить скрипт",
+                                "run_at": "2026-12-06T20:00:00+03:00",
+                            }
+                        ),
+                    ),
+                ],
+                raw_message={"role": "assistant", "content": None, "tool_calls": []},
+            ),
+            LLMCompletion(content="Всё разложил: заметку, задачу и напоминание."),
+        ]
+    )
+
+    assistant = AssistantService(
+        llm_client=llm,
+        session_maker=stage3_session_maker,
+        memory_service=memory_svc,
+        tool_registry=registry,
+    )
+
+    reply = await assistant.generate_reply(
+        "Запомни идею про SPAKE2, добавь задачу проверить скрипт и напомни в 20:00",
+        user_id=101,
+    )
+    assert reply.tool_calls_used == 3
+    assert "Всё разложил" in reply.text
+    assert llm.calls[0]["tools"] is not None
+    assert len(llm.calls[0]["tools"]) == 5
+
+    tasks = await task_svc.list_tasks(101)
+    assert len(tasks) == 1
+    assert tasks[0].title == "Проверить скрипт самоуничтожения"
+
+    reminders = await reminder_svc.list_reminders(101)
+    assert len(reminders) == 1
+    assert reminders[0].text == "Проверить скрипт"
+
+    msg = MagicMock(spec=types.Message)
+    msg.from_user = SimpleNamespace(id=101)
+    msg.answer = AsyncMock()
+
+    await tasks_command(msg, task_svc)
+    assert "Проверить скрипт самоуничтожения" in msg.answer.await_args.args[0]
+
+    msg.answer.reset_mock()
+    await reminders_command(msg, reminder_svc)
+    assert "Проверить скрипт" in msg.answer.await_args.args[0]
+
+
+async def test_scheduler_due_oneoff_cron_and_morning_digest(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    reminder_svc = ReminderService(stage3_session_maker, timezone_name="Europe/Moscow")
+
+    past = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
+    await reminder_svc.create_reminder(101, "Снять пельмени", run_at=past)
+    await reminder_svc.create_reminder(
+        101,
+        "Утренний чек",
+        run_at=past,
+        repeat_cron="30 7 * * 1-5",
+    )
+    await task_svc.add_task(101, "Доделать RAG", project="Kortex")
+
+    bot = MagicMock(spec=Bot)
+    bot.send_message = AsyncMock()
+
+    scheduler = SchedulerService(
+        bot=bot,
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        allowed_user_ids=[101],
+        timezone_name="Europe/Moscow",
+    )
+
+    sent_count = await scheduler.process_due_reminders()
+    assert sent_count == 2
+    assert bot.send_message.await_count == 2
+
+    active_after = await reminder_svc.list_reminders(101)
+    assert len(active_after) == 1
+    assert active_after[0].text == "Утренний чек"
+
+    bot.send_message.reset_mock()
+    await scheduler.send_morning_digest()
+    bot.send_message.assert_awaited_once()
+    digest_text = bot.send_message.await_args.kwargs["text"]
+    assert "Утренний брифинг" in digest_text
+    assert "Доделать RAG" in digest_text

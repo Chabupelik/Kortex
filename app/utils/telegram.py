@@ -31,7 +31,6 @@ _BULLET_RE = re.compile(r"(?m)^([ \t]{0,4})[-*][ \t]+")
 
 
 def markdown_to_telegram_html(text: str) -> str:
-    """Convert common LLM Markdown formatting into safe Telegram HTML."""
     if not text:
         return ""
 
@@ -88,7 +87,6 @@ def split_message(
     text: str,
     max_length: int = TELEGRAM_MAX_MESSAGE_LENGTH,
 ) -> list[str]:
-    """Split text into Telegram-safe chunks preserving line/word boundaries when possible."""
     if not text:
         return [""]
     if len(text) <= max_length:
@@ -118,7 +116,6 @@ async def answer_long(
     text: str,
     format_markdown: bool = True,
 ) -> None:
-    """Send text formatted as Telegram HTML, falling back to plain text if needed."""
     chunk_limit = (
         _MARKDOWN_SPLIT_LENGTH if format_markdown else TELEGRAM_MAX_MESSAGE_LENGTH
     )
@@ -143,7 +140,6 @@ async def answer_long(
 
 
 def extract_reply_text(message: types.Message) -> str | None:
-    """Extract a bounded excerpt from a replied-to Telegram message."""
     reply = getattr(message, "reply_to_message", None)
     if reply is None:
         return None
@@ -163,7 +159,6 @@ def build_user_context(
     input_mode: Literal["text", "voice"] = "text",
     reply_to_text: str | None = None,
 ) -> UserContext | None:
-    """Build normalized UserContext from Telegram user and chat objects."""
     if user is None:
         return None
 

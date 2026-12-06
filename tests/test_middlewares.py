@@ -1,21 +1,24 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiogram import Bot, types
 
 from app.middlewares.access import AccessMiddleware
-from app.middlewares.db import DbSessionMiddleware
 from app.middlewares.typing import TypingMiddleware
 
 
 async def test_access_middleware_allows_whitelisted_user() -> None:
     mw = AccessMiddleware([101, 202])
     handler = AsyncMock(return_value="ok")
-    event = SimpleNamespace(from_user=SimpleNamespace(id=101, is_bot=False))
+    event = cast(
+        types.TelegramObject,
+        SimpleNamespace(from_user=SimpleNamespace(id=101, is_bot=False)),
+    )
 
-    result = await mw(handler, event, {})  # type: ignore[arg-type]
+    result = await mw(handler, event, {})
 
     assert result == "ok"
     handler.assert_awaited_once()
@@ -24,23 +27,31 @@ async def test_access_middleware_allows_whitelisted_user() -> None:
 async def test_access_middleware_blocks_unauthorized_and_empty_allowlist() -> None:
     mw = AccessMiddleware([101])
     handler = AsyncMock()
-    unauthorized = SimpleNamespace(
-        from_user=SimpleNamespace(id=999, is_bot=False, username="stranger")
+    unauthorized = cast(
+        types.TelegramObject,
+        SimpleNamespace(
+            from_user=SimpleNamespace(id=999, is_bot=False, username="stranger")
+        ),
     )
-    bot_user = SimpleNamespace(
-        from_user=SimpleNamespace(id=101, is_bot=True, username="somebot")
+    bot_user = cast(
+        types.TelegramObject,
+        SimpleNamespace(
+            from_user=SimpleNamespace(id=101, is_bot=True, username="somebot")
+        ),
     )
 
-    assert await mw(handler, unauthorized, {}) is None  # type: ignore[arg-type]
-    assert await mw(handler, bot_user, {}) is None  # type: ignore[arg-type]
+    assert await mw(handler, unauthorized, {}) is None
+    assert await mw(handler, bot_user, {}) is None
     handler.assert_not_called()
 
-    # Empty allowlist must deny everyone (fail-closed).
     empty_mw = AccessMiddleware([])
-    allowed_looking = SimpleNamespace(
-        from_user=SimpleNamespace(id=101, is_bot=False, username="owner")
+    allowed_looking = cast(
+        types.TelegramObject,
+        SimpleNamespace(
+            from_user=SimpleNamespace(id=101, is_bot=False, username="owner")
+        ),
     )
-    assert await empty_mw(handler, allowed_looking, {}) is None  # type: ignore[arg-type]
+    assert await empty_mw(handler, allowed_looking, {}) is None
 
 
 async def test_access_middleware_answers_unauthorized_callback() -> None:
@@ -77,35 +88,3 @@ async def test_typing_middleware_respects_skip_flag() -> None:
         )
         assert res_skipped == "done"
         mock_typing.assert_not_called()
-
-
-async def test_db_session_middleware_commits_and_rolls_back() -> None:
-    session = MagicMock()
-    session.in_transaction.return_value = True
-    session.commit = AsyncMock()
-    session.rollback = AsyncMock()
-
-    cm = AsyncMock()
-    cm.__aenter__.return_value = session
-    cm.__aexit__.return_value = None
-    session_maker = MagicMock(return_value=cm)
-
-    mw = DbSessionMiddleware(session_maker)
-    ok_handler = AsyncMock(return_value="ok")
-    data: dict[str, object] = {}
-
-    res = await mw(ok_handler, SimpleNamespace(), data)  # type: ignore[arg-type]
-    assert res == "ok"
-    assert data["session"] is session
-    session.commit.assert_awaited_once()
-    session.rollback.assert_not_called()
-
-    session.commit.reset_mock()
-    session.rollback.reset_mock()
-    failing_handler = AsyncMock(side_effect=RuntimeError("boom"))
-    try:
-        await mw(failing_handler, SimpleNamespace(), {})  # type: ignore[arg-type]
-    except RuntimeError:
-        pass
-    session.rollback.assert_awaited_once()
-    session.commit.assert_not_called()

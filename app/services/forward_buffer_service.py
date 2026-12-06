@@ -16,8 +16,6 @@ logger = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class ForwardedItem:
-    """Single forwarded message normalized for prompt context."""
-
     sender: str
     sent_at: str | None
     text: str
@@ -25,8 +23,6 @@ class ForwardedItem:
 
 @dataclass(slots=True)
 class PendingForwardBatch:
-    """Collected forwarded messages awaiting user instruction or button click."""
-
     items: list[ForwardedItem] = field(default_factory=list)
     prompt_chat_id: int | None = None
     prompt_message_id: int | None = None
@@ -34,8 +30,6 @@ class PendingForwardBatch:
 
 
 class ForwardBufferService:
-    """Buffers bursts of forwarded Telegram messages before prompting the user."""
-
     def __init__(
         self,
         timezone_name: str = "Europe/Moscow",
@@ -59,7 +53,6 @@ class ForwardBufferService:
             return None
 
     def format_origin(self, message: types.Message) -> tuple[str, str | None]:
-        """Extract human-readable sender label and formatted timestamp from forward_origin."""
         origin = getattr(message, "forward_origin", None)
         if origin is None:
             return "Неизвестный источник", None
@@ -105,7 +98,6 @@ class ForwardBufferService:
         item: ForwardedItem,
         on_ready: Callable[[int, int, PendingForwardBatch], Awaitable[None]],
     ) -> None:
-        """Add a forwarded item and reset the short burst-collection timer."""
         self._evict_expired(user_id)
         self._staging.setdefault(user_id, []).append(item)
 
@@ -155,7 +147,6 @@ class ForwardBufferService:
         chat_id: int,
         message_id: int,
     ) -> None:
-        """Remember the status message ID so buttons can be cleared later."""
         batch = self._pending.get(user_id)
         if batch is not None:
             batch.prompt_chat_id = chat_id
@@ -172,7 +163,6 @@ class ForwardBufferService:
         self,
         user_id: int,
     ) -> tuple[str, tuple[int, int] | None] | None:
-        """Consume all staged/pending forwarded items and return formatted context."""
         self._evict_expired(user_id)
 
         timer = self._timers.pop(user_id, None)
@@ -207,7 +197,6 @@ class ForwardBufferService:
         return combined
 
     def clear(self, user_id: int) -> bool:
-        """Discard any buffered or pending forwarded messages for a user."""
         had_data = user_id in self._staging or user_id in self._pending
         timer = self._timers.pop(user_id, None)
         if timer is not None and not timer.done():
@@ -217,7 +206,6 @@ class ForwardBufferService:
         return had_data
 
     async def stop(self) -> None:
-        """Cancel all active debounce tasks during application shutdown."""
         tasks = list(self._timers.values())
         self._timers.clear()
         for task in tasks:

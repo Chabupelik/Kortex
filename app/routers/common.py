@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import html
+
 from aiogram import Router, flags, types
 from aiogram.filters import Command, CommandStart
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repositories.chat_message_repo import ChatMessageRepository
 from app.services.assistant_service import AssistantService
 from app.services.forward_buffer_service import ForwardBufferService
+from app.services.reminder_service import ReminderService
+from app.services.task_service import TaskService
 
 router = Router(name="common_commands")
 
@@ -14,27 +16,78 @@ router = Router(name="common_commands")
 @router.message(CommandStart())
 @flags.skip_typing
 async def start_command(message: types.Message) -> None:
-    """Handle /start command."""
     await message.answer(
         "<b>Kortex</b> на связи.\n"
-        "Отправь текстовый запрос, голосовое или перешли пачку сообщений — "
-        "отвечу с учётом контекста диалога.\n\n"
-        "Команды: /help, /clear",
+        "Пиши текстом, кидай голосовые или пересылай пачки сообщений — "
+        "помню диалог, веду заметки, задачи и напоминания.\n\n"
+        "Команды: /tasks, /reminders, /clear, /help",
     )
 
 
 @router.message(Command("help"))
 @flags.skip_typing
 async def help_command(message: types.Message) -> None:
-    """Handle /help command."""
     await message.answer(
-        "<b>Что уже работает:</b>\n"
-        "• Текстовые сообщения с памятью последних сообщений диалога\n"
-        "• Голосовые сообщения (Whisper → LLM)\n"
-        "• Пакетный приём пересланных сообщений (можно нажать кнопку или дописать свой вопрос)\n"
-        "• <code>/clear</code> — сбросить историю текущего диалога\n\n"
-        "Долговременная RAG-память, задачи, напоминания и тулы подключим на следующих этапах.",
+        "<b>Что уже умею:</b>\n"
+        "• Текстовый и голосовой диалог (Whisper → LLM) с памятью последних сообщений\n"
+        "• Долговременная память заметок и идей (<code>pgvector</code> + локальные эмбеддинги)\n"
+        "• Проектные задачи и бэклог — можно просить словами или смотреть через <code>/tasks</code>\n"
+        "• Разовые и cron-напоминания + утренний брифинг — можно смотреть через <code>/reminders</code>\n"
+        "• Пакетный приём пересланных сообщений с выбором: разобрать сразу или добавить вопрос\n"
+        "• <code>/clear</code> — сбросить историю текущего диалога",
     )
+
+
+@router.message(Command("tasks"))
+@flags.skip_typing
+async def tasks_command(
+    message: types.Message,
+    task_service: TaskService,
+) -> None:
+    if message.from_user is None:
+        return
+
+    tasks = await task_service.list_tasks(message.from_user.id, status="pending")
+    if not tasks:
+        await message.answer("Открытых задач нет.")
+        return
+
+    lines = ["<b>Актуальные задачи:</b>"]
+    for task in tasks:
+        proj = f"[{html.escape(task.project)}] " if task.project else ""
+        deadline = (
+            f" (до {task.deadline.strftime('%d.%m %H:%M')})" if task.deadline else ""
+        )
+        lines.append(
+            f"• <code>#{task.id}</code> {proj}{html.escape(task.title)}{deadline}"
+        )
+    await message.answer("\n".join(lines))
+
+
+@router.message(Command("reminders"))
+@flags.skip_typing
+async def reminders_command(
+    message: types.Message,
+    reminder_service: ReminderService,
+) -> None:
+    if message.from_user is None:
+        return
+
+    reminders = await reminder_service.list_reminders(message.from_user.id)
+    if not reminders:
+        await message.answer("Активных напоминаний нет.")
+        return
+
+    lines = ["<b>Активные напоминания:</b>"]
+    for rem in reminders:
+        when = rem.run_at.strftime("%d.%m %H:%M")
+        cron = (
+            f" (cron: <code>{html.escape(rem.repeat_cron)}</code>)"
+            if rem.repeat_cron
+            else ""
+        )
+        lines.append(f"• <code>#{rem.id}</code> {when} — {html.escape(rem.text)}{cron}")
+    await message.answer("\n".join(lines))
 
 
 @router.message(Command("clear"))
@@ -42,21 +95,15 @@ async def help_command(message: types.Message) -> None:
 async def clear_command(
     message: types.Message,
     assistant_service: AssistantService,
-    session: AsyncSession | None = None,
     forward_buffer: ForwardBufferService | None = None,
 ) -> None:
-    """Clear recent dialog history and any pending forwarded messages."""
     if message.from_user is None:
         return
 
     if forward_buffer is not None:
         forward_buffer.clear(message.from_user.id)
 
-    if session is None:
-        return
-
-    repo = ChatMessageRepository(session)
-    deleted = await assistant_service.clear_history(message.from_user.id, repo)
+    deleted = await assistant_service.clear_history(message.from_user.id)
     await message.answer(
         f"Контекст диалога очищен (удалено сообщений: <b>{deleted}</b>)."
     )

@@ -9,8 +9,6 @@ from app.models.base import Base, BigIntPK, TimestampMixin
 
 
 class Reminder(TimestampMixin, Base):
-    """One-off or recurring reminder scheduled via APScheduler."""
-
     __tablename__ = "reminders"
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)

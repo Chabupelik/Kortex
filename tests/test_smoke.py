@@ -13,6 +13,10 @@ def test_settings_properties(test_settings: Settings) -> None:
     assert test_settings.embedding_cache_dir == "data/fastembed"
     assert test_settings.dialog_history_limit == 12
     assert test_settings.dialog_history_max_chars == 6000
+    assert test_settings.tool_result_max_chars == 2800
+    assert test_settings.reminder_poll_seconds == 15
+    assert test_settings.morning_digest_enabled is True
+    assert test_settings.morning_digest_cron == "0 8 * * *"
 
 
 def test_dispatcher_bootstrap(test_settings: Settings) -> None:
@@ -22,6 +26,10 @@ def test_dispatcher_bootstrap(test_settings: Settings) -> None:
     assert "openai_client" in dp.workflow_data
     assert "assistant_service" in dp.workflow_data
     assert "forward_buffer" in dp.workflow_data
+    assert "memory_service" in dp.workflow_data
+    assert "task_service" in dp.workflow_data
+    assert "reminder_service" in dp.workflow_data
+    assert "tool_registry" in dp.workflow_data
     assert [r.name for r in dp.sub_routers] == [
         "common_commands",
         "callbacks",

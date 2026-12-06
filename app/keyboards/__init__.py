@@ -1,5 +1,3 @@
-"""Telegram inline and reply keyboards."""
-
 from app.keyboards.forward import (
     FORWARD_ANALYZE_CALLBACK,
     FORWARD_CANCEL_CALLBACK,

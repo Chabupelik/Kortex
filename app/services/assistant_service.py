@@ -7,7 +7,12 @@ from datetime import datetime, tzinfo
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.repositories.chat_message_repo import ChatMessageRepository
 from app.schemas.assistant import AssistantReply, LLMCompletion, UserContext
+from app.services.memory_service import MemoryService
+from app.tools.registry import ToolContext, ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +28,6 @@ _WEEKDAYS_RU = (
 
 
 class LLMClientProtocol(Protocol):
-    """Minimal contract required from an LLM & transcription integration."""
-
     async def chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -41,8 +44,6 @@ class LLMClientProtocol(Protocol):
 
 
 class HistoryMessageProtocol(Protocol):
-    """Structural contract for stored dialog messages."""
-
     @property
     def role(self) -> str: ...
 
@@ -51,8 +52,6 @@ class HistoryMessageProtocol(Protocol):
 
 
 class ChatHistoryProtocol(Protocol):
-    """Repository contract for short-term user dialog history."""
-
     async def get_recent_messages(
         self,
         user_id: int,
@@ -70,8 +69,6 @@ class ChatHistoryProtocol(Protocol):
 
 
 class AssistantService:
-    """Core AI assistant orchestration (system prompt, history, tool loop, voice)."""
-
     def __init__(
         self,
         llm_client: LLMClientProtocol,
@@ -80,6 +77,9 @@ class AssistantService:
         max_tool_iterations: int = 8,
         history_limit: int = 12,
         history_max_chars: int = 6000,
+        session_maker: async_sessionmaker[AsyncSession] | None = None,
+        memory_service: MemoryService | None = None,
+        tool_registry: ToolRegistry | None = None,
     ) -> None:
         self._llm = llm_client
         self._timezone_name = timezone_name
@@ -88,6 +88,9 @@ class AssistantService:
         self._max_tool_iterations = max(1, max_tool_iterations)
         self._history_limit = max(0, history_limit)
         self._history_max_chars = max(0, history_max_chars)
+        self._session_maker = session_maker
+        self._memory_service = memory_service
+        self._tool_registry = tool_registry
 
     @staticmethod
     def _resolve_timezone(timezone_name: str) -> tzinfo | None:
@@ -101,6 +104,7 @@ class AssistantService:
         self,
         user_context: UserContext | None = None,
         loaded_history_count: int = 0,
+        rag_context: str = "",
     ) -> str:
         now = datetime.now(self._tz)
         weekday = _WEEKDAYS_RU[now.weekday()]
@@ -120,6 +124,11 @@ class AssistantService:
             (
                 "Честность: если чего-то не знаешь или нужный инструмент не "
                 "подключён — говори прямо, не выдумывай."
+            ),
+            (
+                "Инструменты: если пользователь скидывает поток мыслей, разбивай "
+                "сущности по нужным тулам (save_memory, manage_tasks, set_reminder). "
+                "Даты и время для тулов передавай в ISO 8601 с учётом часового пояса."
             ),
             (
                 f"Сейчас ({self._timezone_name}): "
@@ -152,6 +161,9 @@ class AssistantService:
                 f"из макс. {self._history_limit} последних сообщений."
             )
 
+        if rag_context:
+            lines.append(f"Релевантная долговременная память:\n{rag_context}")
+
         return "\n".join(lines)
 
     def _trim_history(
@@ -175,6 +187,52 @@ class AssistantService:
         selected.reverse()
         return selected
 
+    async def _load_recent_history(
+        self,
+        user_id: int | None,
+        history_repo: ChatHistoryProtocol | None,
+    ) -> list[dict[str, str]]:
+        if user_id is None or self._history_limit <= 0:
+            return []
+
+        if history_repo is not None:
+            recent = await history_repo.get_recent_messages(
+                user_id, limit=self._history_limit
+            )
+            return self._trim_history(recent)
+
+        if self._session_maker is None:
+            return []
+
+        async with self._session_maker() as session:
+            repo = ChatMessageRepository(session)
+            recent = await repo.get_recent_messages(user_id, limit=self._history_limit)
+            return self._trim_history(recent)
+
+    async def _save_turn(
+        self,
+        user_id: int | None,
+        user_content: str,
+        assistant_content: str,
+        history_repo: ChatHistoryProtocol | None,
+    ) -> None:
+        if user_id is None:
+            return
+
+        if history_repo is not None:
+            await history_repo.add_message(user_id, "user", user_content)
+            await history_repo.add_message(user_id, "assistant", assistant_content)
+            return
+
+        if self._session_maker is None:
+            return
+
+        async with self._session_maker() as session:
+            repo = ChatMessageRepository(session)
+            await repo.add_message(user_id, "user", user_content)
+            await repo.add_message(user_id, "assistant", assistant_content)
+            await session.commit()
+
     async def generate_reply(
         self,
         user_text: str,
@@ -184,7 +242,6 @@ class AssistantService:
         user_context: UserContext | None = None,
         extra_context: str | None = None,
     ) -> AssistantReply:
-        """Generate an assistant response using user context and recent dialog history."""
         cleaned = user_text.strip()
         if not cleaned:
             return AssistantReply(text="Пришли текстовый запрос или голосовое.")
@@ -195,16 +252,15 @@ class AssistantService:
             else (user_context.user_id if user_context is not None else None)
         )
 
-        history_messages: list[dict[str, str]] = []
-        if (
-            history_repo is not None
-            and effective_user_id is not None
-            and self._history_limit > 0
-        ):
-            recent = await history_repo.get_recent_messages(
-                effective_user_id, limit=self._history_limit
+        history_messages = await self._load_recent_history(
+            effective_user_id, history_repo
+        )
+
+        rag_context = ""
+        if self._memory_service is not None and effective_user_id is not None:
+            rag_context = await self._memory_service.format_context_memories(
+                effective_user_id, cleaned
             )
-            history_messages = self._trim_history(recent)
 
         context_blocks: list[str] = []
         if extra_context:
@@ -219,6 +275,7 @@ class AssistantService:
         system_prompt = self._build_system_prompt(
             user_context=user_context,
             loaded_history_count=len(history_messages),
+            rag_context=rag_context,
         )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
@@ -226,9 +283,18 @@ class AssistantService:
             {"role": "user", "content": llm_user_content},
         ]
 
+        tool_schemas = (
+            self._tool_registry.openai_schemas()
+            if self._tool_registry is not None and self._tool_registry.has_tools
+            else None
+        )
+
         tool_calls_used = 0
         for _ in range(self._max_tool_iterations):
-            completion = await self._llm.chat_completion(messages=messages)
+            completion = await self._llm.chat_completion(
+                messages=messages,
+                tools=tool_schemas,
+            )
             if not completion.tool_calls:
                 reply_text = (completion.content or "").strip()
                 if not reply_text:
@@ -237,14 +303,12 @@ class AssistantService:
                         tool_calls_used=tool_calls_used,
                     )
 
-                if history_repo is not None and effective_user_id is not None:
-                    await history_repo.add_message(
-                        effective_user_id, "user", llm_user_content
-                    )
-                    await history_repo.add_message(
-                        effective_user_id, "assistant", reply_text
-                    )
-
+                await self._save_turn(
+                    effective_user_id,
+                    llm_user_content,
+                    reply_text,
+                    history_repo,
+                )
                 return AssistantReply(
                     text=reply_text,
                     tool_calls_used=tool_calls_used,
@@ -253,18 +317,26 @@ class AssistantService:
             messages.append(completion.raw_message)
             for call in completion.tool_calls:
                 tool_calls_used += 1
-                logger.info("Tool requested before registry setup: %s", call.name)
+                if self._tool_registry is not None and effective_user_id is not None:
+                    tool_output = await self._tool_registry.execute(
+                        call.name,
+                        call.arguments,
+                        ToolContext(user_id=effective_user_id),
+                    )
+                else:
+                    tool_output = json.dumps(
+                        {
+                            "status": "unavailable",
+                            "error": f"Tool '{call.name}' is not configured.",
+                        },
+                        ensure_ascii=False,
+                    )
+
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call.id,
-                        "content": json.dumps(
-                            {
-                                "status": "unavailable",
-                                "error": f"Tool '{call.name}' is not configured yet.",
-                            },
-                            ensure_ascii=False,
-                        ),
+                        "content": tool_output,
                     }
                 )
 
@@ -278,7 +350,6 @@ class AssistantService:
         audio_bytes: bytes,
         filename: str = "voice.ogg",
     ) -> str:
-        """Transcribe voice audio bytes via the configured STT client."""
         return await self._llm.transcribe_audio(
             audio_bytes=audio_bytes,
             filename=filename,
@@ -294,7 +365,6 @@ class AssistantService:
         user_context: UserContext | None = None,
         extra_context: str | None = None,
     ) -> AssistantReply:
-        """Transcribe voice audio and generate an assistant reply."""
         transcribed = await self.transcribe_voice(
             audio_bytes=audio_bytes,
             filename=filename,
@@ -322,7 +392,14 @@ class AssistantService:
     async def clear_history(
         self,
         user_id: int,
-        history_repo: ChatHistoryProtocol,
+        history_repo: ChatHistoryProtocol | None = None,
     ) -> int:
-        """Clear stored short-term dialog history for the user."""
-        return await history_repo.clear_history(user_id)
+        if history_repo is not None:
+            return await history_repo.clear_history(user_id)
+        if self._session_maker is None:
+            return 0
+        async with self._session_maker() as session:
+            repo = ChatMessageRepository(session)
+            deleted = await repo.clear_history(user_id)
+            await session.commit()
+            return deleted

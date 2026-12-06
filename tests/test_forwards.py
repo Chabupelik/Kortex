@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 from aiogram import Bot, types
@@ -63,18 +63,15 @@ def test_forward_origin_formatting() -> None:
         author_signature="Редактор",
     )
 
-    assert svc.format_origin(SimpleNamespace(forward_origin=user_origin)) == (  # type: ignore[arg-type]
-        "Иван (@ivan_dev)",
-        "06.12 14:20",
-    )
-    assert svc.format_origin(SimpleNamespace(forward_origin=hidden_origin)) == (  # type: ignore[arg-type]
-        "Скрытый Автор",
-        "06.12 14:20",
-    )
-    assert svc.format_origin(SimpleNamespace(forward_origin=channel_origin)) == (  # type: ignore[arg-type]
-        "Новости / Редактор",
-        "06.12 14:20",
-    )
+    assert svc.format_origin(
+        cast(types.Message, SimpleNamespace(forward_origin=user_origin))
+    ) == ("Иван (@ivan_dev)", "06.12 14:20")
+    assert svc.format_origin(
+        cast(types.Message, SimpleNamespace(forward_origin=hidden_origin))
+    ) == ("Скрытый Автор", "06.12 14:20")
+    assert svc.format_origin(
+        cast(types.Message, SimpleNamespace(forward_origin=channel_origin))
+    ) == ("Новости / Редактор", "06.12 14:20")
 
 
 async def test_forwarded_burst_prompts_once_and_attaches_to_followup() -> None:
@@ -108,13 +105,11 @@ async def test_forwarded_burst_prompts_once_and_attaches_to_followup() -> None:
 
     await asyncio.sleep(0.06)
 
-    # Exactly ONE status prompt with inline keyboard for all 6 forwards
     bot.send_message.assert_awaited_once()
     sent_text = bot.send_message.await_args.kwargs["text"]
     assert "6</b> пересланных сообщений" in sent_text
     assert bot.send_message.await_args.kwargs["reply_markup"] is not None
 
-    # User follows up with a text question
     followup = MagicMock(spec=types.Message)
     followup.from_user = SimpleNamespace(
         id=101, full_name="Максим", username=None, language_code="ru"
@@ -178,7 +173,6 @@ async def test_forwarded_callbacks_analyze_and_cancel() -> None:
         "Краткий разбор готов.", parse_mode=ParseMode.HTML
     )
 
-    # Second item -> cancel callback discards cleanly
     buffer.enqueue(
         user_id=101,
         chat_id=101,

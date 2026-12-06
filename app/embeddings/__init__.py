@@ -1,1 +1,3 @@
-"""Local embedding models and vectorization providers (FastEmbed / ONNX)."""
+from app.embeddings.local import EmbeddingProviderProtocol, LocalEmbeddingService
+
+__all__ = ["EmbeddingProviderProtocol", "LocalEmbeddingService"]

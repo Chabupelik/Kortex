@@ -9,8 +9,6 @@ from app.models.base import Base, BigIntPK, TimestampMixin
 
 
 class Task(TimestampMixin, Base):
-    """Project task / backlog item managed by the assistant."""
-
     __tablename__ = "tasks"
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)

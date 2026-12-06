@@ -7,7 +7,6 @@ FORWARD_CANCEL_CALLBACK = "fwd:cancel"
 
 
 def forward_actions_keyboard() -> InlineKeyboardMarkup:
-    """Inline keyboard shown after collecting a batch of forwarded messages."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [

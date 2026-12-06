@@ -43,7 +43,7 @@ class _StubLLMClient:
 
 
 @pytest.fixture
-async def db_session() -> AsyncGenerator[AsyncSession, None]:
+async def db_session_maker() -> AsyncGenerator[async_sessionmaker[AsyncSession], None]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(
@@ -54,9 +54,7 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
         )
 
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    async with session_maker() as session:
-        yield session
-
+    yield session_maker
     await engine.dispose()
 
 
@@ -67,28 +65,33 @@ def test_metadata_registers_all_core_tables() -> None:
 
 
 async def test_chat_message_repository_crud_and_ordering(
-    db_session: AsyncSession,
+    db_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    repo = ChatMessageRepository(db_session)
-    await repo.add_message(101, "user", "первое")
-    await repo.add_message(101, "assistant", "второе")
-    await repo.add_message(202, "user", "чужое")
-    await repo.add_message(101, "user", "третье")
+    async with db_session_maker() as session:
+        repo = ChatMessageRepository(session)
+        await repo.add_message(101, "user", "первое")
+        await repo.add_message(101, "assistant", "второе")
+        await repo.add_message(202, "user", "чужое")
+        await repo.add_message(101, "user", "третье")
+        await session.commit()
 
-    recent = await repo.get_recent_messages(101, limit=2)
-    assert [(m.role, m.content) for m in recent] == [
-        ("assistant", "второе"),
-        ("user", "третье"),
-    ]
+    async with db_session_maker() as session:
+        repo = ChatMessageRepository(session)
+        recent = await repo.get_recent_messages(101, limit=2)
+        assert [(m.role, m.content) for m in recent] == [
+            ("assistant", "второе"),
+            ("user", "третье"),
+        ]
 
-    deleted = await repo.clear_history(101)
-    assert deleted == 3
-    assert await repo.get_recent_messages(101, limit=10) == []
-    assert len(await repo.get_recent_messages(202, limit=10)) == 1
+        deleted = await repo.clear_history(101)
+        await session.commit()
+        assert deleted == 3
+        assert await repo.get_recent_messages(101, limit=10) == []
+        assert len(await repo.get_recent_messages(202, limit=10)) == 1
 
 
-async def test_assistant_service_persists_and_trims_history(
-    db_session: AsyncSession,
+async def test_assistant_service_persists_and_trims_history_with_short_tx(
+    db_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     fake_llm = _StubLLMClient()
     fake_llm.completions = [
@@ -99,11 +102,11 @@ async def test_assistant_service_persists_and_trims_history(
         fake_llm,
         history_limit=10,
         history_max_chars=100,
+        session_maker=db_session_maker,
     )
-    repo = ChatMessageRepository(db_session)
 
-    await service.generate_reply("Запомни 42", user_id=101, history_repo=repo)
-    await service.generate_reply("Какое число?", user_id=101, history_repo=repo)
+    await service.generate_reply("Запомни 42", user_id=101)
+    await service.generate_reply("Какое число?", user_id=101)
 
     second_prompt_messages = fake_llm.calls[1]
     assert [m["role"] for m in second_prompt_messages] == [
@@ -116,33 +119,36 @@ async def test_assistant_service_persists_and_trims_history(
     assert second_prompt_messages[2]["content"] == "Запомнил число 42."
     assert second_prompt_messages[3]["content"] == "Какое число?"
 
-    # Exceeding history_max_chars drops older turns cleanly
-    await repo.add_message(101, "user", "x" * 95)
+    async with db_session_maker() as session:
+        repo = ChatMessageRepository(session)
+        await repo.add_message(101, "user", "x" * 95)
+        await session.commit()
+
     fake_llm.completions = [LLMCompletion(content="Ок")]
-    await service.generate_reply("Проверка бюджета", user_id=101, history_repo=repo)
+    await service.generate_reply("Проверка бюджета", user_id=101)
     third_prompt_messages = fake_llm.calls[2]
     assert [m["role"] for m in third_prompt_messages] == ["system", "user", "user"]
     assert third_prompt_messages[1]["content"] == "x" * 95
 
 
-async def test_chat_and_clear_command_with_db_session(
-    db_session: AsyncSession,
+async def test_chat_and_clear_command_with_short_sessions(
+    db_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
     fake_llm = _StubLLMClient()
     fake_llm.completions = [LLMCompletion(content="Ответ с историей")]
-    service = AssistantService(fake_llm)
+    service = AssistantService(fake_llm, session_maker=db_session_maker)
 
     msg = MagicMock(spec=types.Message)
     msg.from_user = SimpleNamespace(id=101)
     msg.text = "Привет, запомни это"
     msg.answer = AsyncMock()
 
-    await handle_text_message(msg, service, db_session)
+    await handle_text_message(msg, service)
     msg.answer.assert_awaited_once()
 
     clear_msg = MagicMock(spec=types.Message)
     clear_msg.from_user = SimpleNamespace(id=101)
     clear_msg.answer = AsyncMock()
 
-    await clear_command(clear_msg, service, db_session)
+    await clear_command(clear_msg, service)
     assert "удалено сообщений: <b>2</b>" in clear_msg.answer.await_args.args[0]
