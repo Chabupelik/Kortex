@@ -9,12 +9,13 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
-from app.db.database import engine
+from app.db.database import async_session_maker, engine
 from app.db.redis_client import close_redis_client
 from app.integrations.openai_client import OpenAIClient
-from app.middlewares import AccessMiddleware, TypingMiddleware
+from app.middlewares import AccessMiddleware, DbSessionMiddleware, TypingMiddleware
 from app.routers import setup_routers
 from app.services.assistant_service import AssistantService, LLMClientProtocol
 
@@ -25,11 +26,14 @@ def create_container(
     settings: Settings | None = None,
     openai_client: LLMClientProtocol | None = None,
 ) -> dict[str, Any]:
+    """Assemble application dependencies for Dispatcher injection."""
     cfg = settings or get_settings()
     llm_client: LLMClientProtocol = openai_client or OpenAIClient(cfg)
     assistant_service = AssistantService(
         llm_client=llm_client,
         timezone_name=cfg.timezone,
+        history_limit=cfg.dialog_history_limit,
+        history_max_chars=cfg.dialog_history_max_chars,
     )
     return {
         "settings": cfg,
@@ -41,7 +45,9 @@ def create_container(
 def create_dispatcher(
     settings: Settings | None = None,
     container: dict[str, Any] | None = None,
+    session_maker: async_sessionmaker[AsyncSession] | None = None,
 ) -> Dispatcher:
+    """Build and configure the aiogram Dispatcher with middlewares and routers."""
     deps = container or create_container(settings)
     cfg: Settings = deps["settings"]
 
@@ -50,15 +56,20 @@ def create_dispatcher(
         dp[key] = value
 
     access_mw = AccessMiddleware(cfg.allowed_user_ids_list)
+    db_mw = DbSessionMiddleware(session_maker or async_session_maker)
+
     dp.message.outer_middleware(access_mw)
     dp.callback_query.outer_middleware(access_mw)
     dp.message.middleware(TypingMiddleware())
+    dp.message.middleware(db_mw)
+    dp.callback_query.middleware(db_mw)
 
     setup_routers(dp)
     return dp
 
 
 async def main() -> None:
+    """Application entrypoint for the Kortex Telegram bot."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",

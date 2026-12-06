@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     timezone: str = "Europe/Moscow"
     default_city: str = "Moscow"
+    dialog_history_limit: int = 12
+    dialog_history_max_chars: int = 6000
 
     @property
     def database_url(self) -> str:

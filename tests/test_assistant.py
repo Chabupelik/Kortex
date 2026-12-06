@@ -124,6 +124,7 @@ async def test_routers_commands_and_chat() -> None:
 
     msg = MagicMock(spec=types.Message)
     msg.answer = AsyncMock()
+    msg.from_user = SimpleNamespace(id=101)
     msg.text = "Привет"
     msg.voice = None
 
@@ -152,6 +153,7 @@ async def test_routers_commands_and_chat() -> None:
 
     voice_msg = MagicMock(spec=types.Message)
     voice_msg.bot = bot
+    voice_msg.from_user = SimpleNamespace(id=101)
     voice_msg.voice = SimpleNamespace(file_id="voice-1")
     voice_msg.answer = AsyncMock()
 

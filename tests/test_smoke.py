@@ -11,6 +11,8 @@ def test_settings_properties(test_settings: Settings) -> None:
     assert test_settings.embedding_model == "intfloat/multilingual-e5-small"
     assert test_settings.embedding_dim == 384
     assert test_settings.embedding_cache_dir == "data/fastembed"
+    assert test_settings.dialog_history_limit == 12
+    assert test_settings.dialog_history_max_chars == 6000
 
 
 def test_dispatcher_bootstrap(test_settings: Settings) -> None:

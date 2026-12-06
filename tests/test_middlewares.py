@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from aiogram import Bot, types
 
 from app.middlewares.access import AccessMiddleware
+from app.middlewares.db import DbSessionMiddleware
 from app.middlewares.typing import TypingMiddleware
 
 
@@ -76,3 +77,35 @@ async def test_typing_middleware_respects_skip_flag() -> None:
         )
         assert res_skipped == "done"
         mock_typing.assert_not_called()
+
+
+async def test_db_session_middleware_commits_and_rolls_back() -> None:
+    session = MagicMock()
+    session.in_transaction.return_value = True
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+
+    cm = AsyncMock()
+    cm.__aenter__.return_value = session
+    cm.__aexit__.return_value = None
+    session_maker = MagicMock(return_value=cm)
+
+    mw = DbSessionMiddleware(session_maker)
+    ok_handler = AsyncMock(return_value="ok")
+    data: dict[str, object] = {}
+
+    res = await mw(ok_handler, SimpleNamespace(), data)  # type: ignore[arg-type]
+    assert res == "ok"
+    assert data["session"] is session
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_called()
+
+    session.commit.reset_mock()
+    session.rollback.reset_mock()
+    failing_handler = AsyncMock(side_effect=RuntimeError("boom"))
+    try:
+        await mw(failing_handler, SimpleNamespace(), {})  # type: ignore[arg-type]
+    except RuntimeError:
+        pass
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_called()

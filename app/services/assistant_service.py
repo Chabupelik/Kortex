@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from datetime import datetime, tzinfo
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -22,6 +23,8 @@ _WEEKDAYS_RU = (
 
 
 class LLMClientProtocol(Protocol):
+    """Minimal contract required from an LLM & transcription integration."""
+
     async def chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -37,17 +40,52 @@ class LLMClientProtocol(Protocol):
     ) -> str: ...
 
 
+class HistoryMessageProtocol(Protocol):
+    """Structural contract for stored dialog messages."""
+
+    @property
+    def role(self) -> str: ...
+
+    @property
+    def content(self) -> str: ...
+
+
+class ChatHistoryProtocol(Protocol):
+    """Repository contract for short-term user dialog history."""
+
+    async def get_recent_messages(
+        self,
+        user_id: int,
+        limit: int = 12,
+    ) -> Sequence[HistoryMessageProtocol]: ...
+
+    async def add_message(
+        self,
+        user_id: int,
+        role: str,
+        content: str,
+    ) -> Any: ...
+
+    async def clear_history(self, user_id: int) -> int: ...
+
+
 class AssistantService:
+    """Core AI assistant orchestration (system prompt, history, tool loop, voice)."""
+
     def __init__(
         self,
         llm_client: LLMClientProtocol,
         timezone_name: str = "Europe/Moscow",
         max_tool_iterations: int = 8,
+        history_limit: int = 12,
+        history_max_chars: int = 6000,
     ) -> None:
         self._llm = llm_client
         self._timezone_name = timezone_name
         self._tz = self._resolve_timezone(timezone_name)
         self._max_tool_iterations = max(1, max_tool_iterations)
+        self._history_limit = max(0, history_limit)
+        self._history_max_chars = max(0, history_max_chars)
 
     @staticmethod
     def _resolve_timezone(timezone_name: str) -> tzinfo | None:
@@ -66,13 +104,49 @@ class AssistantService:
             f"{now.strftime('%Y-%m-%d %H:%M')} ({weekday})."
         )
 
-    async def generate_reply(self, user_text: str) -> AssistantReply:
+    def _trim_history(
+        self,
+        history: Sequence[HistoryMessageProtocol],
+    ) -> list[dict[str, str]]:
+        if not history or self._history_max_chars <= 0:
+            return []
+
+        selected: list[dict[str, str]] = []
+        total_chars = 0
+        for item in reversed(history):
+            if item.role not in {"user", "assistant"} or not item.content:
+                continue
+            item_len = len(item.content)
+            if total_chars + item_len > self._history_max_chars:
+                break
+            selected.append({"role": item.role, "content": item.content})
+            total_chars += item_len
+
+        selected.reverse()
+        return selected
+
+    async def generate_reply(
+        self,
+        user_text: str,
+        *,
+        user_id: int | None = None,
+        history_repo: ChatHistoryProtocol | None = None,
+    ) -> AssistantReply:
+        """Generate an assistant response using recent dialog history."""
         cleaned = user_text.strip()
         if not cleaned:
             return AssistantReply(text="Пришли текстовый запрос или голосовое.")
 
+        history_messages: list[dict[str, str]] = []
+        if history_repo is not None and user_id is not None and self._history_limit > 0:
+            recent = await history_repo.get_recent_messages(
+                user_id, limit=self._history_limit
+            )
+            history_messages = self._trim_history(recent)
+
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self._build_system_prompt()},
+            *history_messages,
             {"role": "user", "content": cleaned},
         ]
 
@@ -81,8 +155,18 @@ class AssistantService:
             completion = await self._llm.chat_completion(messages=messages)
             if not completion.tool_calls:
                 reply_text = (completion.content or "").strip()
+                if not reply_text:
+                    return AssistantReply(
+                        text="Модель вернула пустой ответ.",
+                        tool_calls_used=tool_calls_used,
+                    )
+
+                if history_repo is not None and user_id is not None:
+                    await history_repo.add_message(user_id, "user", cleaned)
+                    await history_repo.add_message(user_id, "assistant", reply_text)
+
                 return AssistantReply(
-                    text=reply_text or "Модель вернула пустой ответ.",
+                    text=reply_text,
                     tool_calls_used=tool_calls_used,
                 )
 
@@ -113,7 +197,11 @@ class AssistantService:
         self,
         audio_bytes: bytes,
         filename: str = "voice.ogg",
+        *,
+        user_id: int | None = None,
+        history_repo: ChatHistoryProtocol | None = None,
     ) -> AssistantReply:
+        """Transcribe voice audio and generate an assistant reply."""
         transcribed = await self._llm.transcribe_audio(
             audio_bytes=audio_bytes,
             filename=filename,
@@ -124,5 +212,17 @@ class AssistantService:
                 transcribed_text="",
             )
 
-        reply = await self.generate_reply(transcribed)
+        reply = await self.generate_reply(
+            transcribed,
+            user_id=user_id,
+            history_repo=history_repo,
+        )
         return reply.model_copy(update={"transcribed_text": transcribed})
+
+    async def clear_history(
+        self,
+        user_id: int,
+        history_repo: ChatHistoryProtocol,
+    ) -> int:
+        """Clear stored short-term dialog history for the user."""
+        return await history_repo.clear_history(user_id)
