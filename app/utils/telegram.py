@@ -28,6 +28,7 @@ _STRIKE_RE = re.compile(r"~~(.+?)~~")
 _ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)")
 _ITALIC_UNDER_RE = re.compile(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])")
 _BULLET_RE = re.compile(r"(?m)^([ \t]{0,4})[-*][ \t]+")
+_RETRY_AFTER_TEXT_RE = re.compile(r"try again in ([0-9hms.]+)", re.IGNORECASE)
 
 
 def markdown_to_telegram_html(text: str) -> str:
@@ -171,3 +172,12 @@ def build_user_context(
         input_mode=input_mode,
         reply_to_text=reply_to_text,
     )
+
+
+def format_rate_limit_message(exc: Exception) -> str:
+    match = _RETRY_AFTER_TEXT_RE.search(str(exc))
+    if match:
+        raw_wait = match.group(1).rstrip(".")
+        wait_hint = re.sub(r"\.\d+s$", "s", raw_wait)
+        return f"Лимит запросов или токенов API (429). Попробуй через {wait_hint}."
+    return "Лимит запросов или токенов API (429). Попробуй чуть позже."

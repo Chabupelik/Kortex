@@ -61,6 +61,14 @@ class Settings(BaseSettings):
         return f"redis://{self.redis_host}:{self.redis_port}/{self.redis_db}"
 
     @property
+    def openai_api_keys_list(self) -> list[str]:
+        return list(
+            dict.fromkeys(
+                k.strip() for k in self.openai_api_key.split(",") if k.strip()
+            )
+        )
+
+    @property
     def allowed_user_ids_list(self) -> list[int]:
         return [int(x.strip()) for x in self.allowed_user_ids.split(",") if x.strip()]
 

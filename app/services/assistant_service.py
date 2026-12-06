@@ -10,7 +10,7 @@ from datetime import datetime, tzinfo
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from openai import BadRequestError
+from openai import BadRequestError, RateLimitError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.chat_message_repo import ChatMessageRepository
@@ -714,6 +714,13 @@ class AssistantService:
                 model_override=self._router_model or None,
                 response_format={"type": "json_object"},
             )
+        except RateLimitError:
+            if not self._router_model:
+                raise
+            logger.warning(
+                "Router model rate-limited, falling back to main model with all tools"
+            )
+            return None, False
         except Exception:
             logger.warning(
                 "Intent router request failed, falling back to all tools",

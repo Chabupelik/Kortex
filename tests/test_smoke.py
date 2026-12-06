@@ -19,6 +19,13 @@ def test_settings_properties(test_settings: Settings) -> None:
     assert test_settings.morning_digest_enabled is True
     assert test_settings.morning_digest_cron == "0 8 * * *"
     assert test_settings.intent_router_enabled is True
+    assert test_settings.openai_api_keys_list == ["sk-test"]
+
+    multi_key_settings = Settings(
+        bot_token="123:abc",
+        openai_api_key=" gsk_one , gsk_two, gsk_one ",
+    )
+    assert multi_key_settings.openai_api_keys_list == ["gsk_one", "gsk_two"]
 
 
 def test_dispatcher_bootstrap(test_settings: Settings) -> None:

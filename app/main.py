@@ -133,7 +133,7 @@ async def main() -> None:
     settings: Settings = container["settings"]
     if not settings.bot_token:
         raise RuntimeError("BOT_TOKEN environment variable is required")
-    if not settings.openai_api_key:
+    if not settings.openai_api_keys_list:
         raise RuntimeError("OPENAI_API_KEY environment variable is required")
     if not settings.allowed_user_ids_list:
         logger.warning(

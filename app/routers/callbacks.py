@@ -5,6 +5,7 @@ import logging
 
 from aiogram import F, Router, types
 from aiogram.utils.chat_action import ChatActionSender
+from openai import RateLimitError
 
 from app.keyboards.forward import (
     FORWARD_ANALYZE_CALLBACK,
@@ -12,7 +13,11 @@ from app.keyboards.forward import (
 )
 from app.services.assistant_service import AssistantService
 from app.services.forward_buffer_service import ForwardBufferService
-from app.utils.telegram import answer_long, build_user_context
+from app.utils.telegram import (
+    answer_long,
+    build_user_context,
+    format_rate_limit_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +72,10 @@ async def analyze_forwarded_callback(
                 extra_context=popped.text,
                 images=popped.images or None,
             )
+    except RateLimitError as exc:
+        logger.warning("Rate limit reached analyzing forwarded messages: %s", exc)
+        await msg.answer(format_rate_limit_message(exc), parse_mode=None)
+        return
     except Exception:
         logger.exception("Failed to analyze forwarded messages")
         await msg.answer(

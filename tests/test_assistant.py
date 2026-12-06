@@ -10,15 +10,22 @@ import pytest
 from aiogram import Bot, types
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
-from openai import BadRequestError
+from openai import AuthenticationError, BadRequestError, RateLimitError
 from pydantic import BaseModel, Field
 
+from app.core.config import Settings
+from app.integrations.openai_client import OpenAIClient
 from app.routers.chat import handle_text_message, handle_voice_message
 from app.routers.common import help_command, start_command
 from app.schemas.assistant import LLMCompletion, ToolCallInfo, UserContext
 from app.services.assistant_service import AssistantService, _parse_router_decision
 from app.tools.registry import ToolContext, ToolRegistry
-from app.utils.telegram import answer_long, markdown_to_telegram_html, split_message
+from app.utils.telegram import (
+    answer_long,
+    format_rate_limit_message,
+    markdown_to_telegram_html,
+    split_message,
+)
 
 
 class FakeLLMClient:
@@ -460,3 +467,129 @@ async def test_intent_router_narrows_domains_forces_required_and_falls_back() ->
     err_reply = await svc_router_err.generate_reply("Привет", user_id=101)
     assert err_reply.text == "Обычный ответ со всеми тулами."
     assert len(llm_router_err.calls[1]["tools"]) == 2
+
+
+def _make_rate_limit_error(
+    message: str = "Rate limit reached. Please try again in 11m54.096s.",
+    retry_after: str | None = "20",
+) -> RateLimitError:
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    headers = {"retry-after": retry_after} if retry_after is not None else {}
+    resp: Any = httpx.Response(
+        429, request=req, headers=headers, json={"error": {"message": message}}
+    )
+    return RateLimitError(message, response=resp, body={"error": {"message": message}})
+
+
+def _make_auth_error() -> AuthenticationError:
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp: Any = httpx.Response(401, request=req, json={"error": {"message": "bad key"}})
+    return AuthenticationError(
+        "bad key", response=resp, body={"error": {"message": "bad key"}}
+    )
+
+
+async def test_openai_client_rotates_keys_sticky_on_429_and_401() -> None:
+    cfg = Settings(openai_api_key="gsk_key1, gsk_key2, gsk_key3")
+    oc = OpenAIClient(cfg)
+
+    client1 = MagicMock()
+    client2 = MagicMock()
+    client3 = MagicMock()
+
+    ok_chat = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="Ответ со 2-го ключа", tool_calls=[])
+            )
+        ]
+    )
+    ok_audio = SimpleNamespace(text="Привет с 3-го ключа")
+
+    client1.chat.completions.create = AsyncMock(side_effect=_make_rate_limit_error())
+    client2.chat.completions.create = AsyncMock(
+        side_effect=[ok_chat, _make_auth_error()]
+    )
+    client3.chat.completions.create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Ответ с 3-го ключа", tool_calls=[])
+                )
+            ]
+        )
+    )
+    client3.audio.transcriptions.create = AsyncMock(return_value=ok_audio)
+
+    client1.close = AsyncMock()
+    client2.close = AsyncMock()
+    client3.close = AsyncMock()
+
+    oc._clients = [client1, client2, client3]
+
+    res1 = await oc.chat_completion([{"role": "user", "content": "Привет"}])
+    assert res1.content == "Ответ со 2-го ключа"
+    client1.chat.completions.create.assert_awaited_once()
+    client2.chat.completions.create.assert_awaited_once()
+
+    res2 = await oc.chat_completion([{"role": "user", "content": "Ещё раз"}])
+    assert res2.content == "Ответ с 3-го ключа"
+    assert client1.chat.completions.create.await_count == 1
+    assert client2.chat.completions.create.await_count == 2
+    assert client3.chat.completions.create.await_count == 1
+
+    transcript = await oc.transcribe_audio(b"ogg")
+    assert transcript == "Привет с 3-го ключа"
+
+    client3.chat.completions.create = AsyncMock(side_effect=_make_rate_limit_error())
+    client1.chat.completions.create = AsyncMock(side_effect=_make_rate_limit_error())
+    oc._cooldown_until = [1e9, 1e9, 1e9]
+    with pytest.raises(RateLimitError):
+        await oc.chat_completion([{"role": "user", "content": "Нет живых"}])
+
+    await oc.close()
+    client1.close.assert_awaited_once()
+    client2.close.assert_awaited_once()
+    client3.close.assert_awaited_once()
+
+
+async def test_rate_limit_fast_fail_in_router_and_user_message() -> None:
+    rate_err = _make_rate_limit_error("Please try again in 11m54.096s.")
+    assert format_rate_limit_message(rate_err) == (
+        "Лимит запросов или токенов API (429). Попробуй через 11m54s."
+    )
+
+    class _DummyArgs(BaseModel):
+        value: str = Field(description="val")
+
+    registry = ToolRegistry()
+
+    async def _noop(ctx: ToolContext, args: _DummyArgs) -> dict[str, Any]:
+        _ = (ctx, args)
+        return {"ok": True}
+
+    registry.register("save_memory", "Save", _DummyArgs, _noop, domain="memory")
+
+    llm_same_model = _BadRequestLLMClient([rate_err])
+    svc_same = AssistantService(
+        llm_same_model, tool_registry=registry, enable_intent_router=True
+    )
+    with pytest.raises(RateLimitError):
+        await svc_same.generate_reply("Привет", user_id=101)
+    assert len(llm_same_model.calls) == 1
+
+    msg = MagicMock(spec=types.Message)
+    msg.answer = AsyncMock()
+    msg.from_user = SimpleNamespace(
+        id=101, full_name="Максим", username=None, language_code="ru"
+    )
+    msg.chat = SimpleNamespace(type="private")
+    msg.reply_to_message = None
+    msg.text = "Привет"
+    llm_handler = _BadRequestLLMClient([rate_err])
+    svc_handler = AssistantService(llm_handler)
+    await handle_text_message(msg, svc_handler)
+    msg.answer.assert_awaited_once_with(
+        "Лимит запросов или токенов API (429). Попробуй через 11m54s.",
+        parse_mode=None,
+    )

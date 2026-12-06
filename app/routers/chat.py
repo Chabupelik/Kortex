@@ -5,6 +5,7 @@ import io
 import logging
 
 from aiogram import Bot, F, Router, flags, types
+from openai import RateLimitError
 
 from app.keyboards.forward import forward_actions_keyboard
 from app.services.assistant_service import AssistantService
@@ -18,7 +19,12 @@ from app.utils.documents import (
     guess_image_mime,
     is_image_document,
 )
-from app.utils.telegram import answer_long, build_user_context, extract_reply_text
+from app.utils.telegram import (
+    answer_long,
+    build_user_context,
+    extract_reply_text,
+    format_rate_limit_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +252,10 @@ async def handle_voice_message(
             extra_context=extra_context,
             images=fwd_images or None,
         )
+    except RateLimitError as exc:
+        logger.warning("Rate limit reached while processing voice message: %s", exc)
+        await message.answer(format_rate_limit_message(exc), parse_mode=None)
+        return
     except Exception:
         logger.exception("Failed to process voice message")
         await message.answer(
@@ -301,6 +311,10 @@ async def handle_photo_message(
             extra_context=extra_context,
             extra_images=fwd_images or None,
         )
+    except RateLimitError as exc:
+        logger.warning("Rate limit reached while processing photo message: %s", exc)
+        await message.answer(format_rate_limit_message(exc), parse_mode=None)
+        return
     except Exception:
         logger.exception("Failed to process photo message")
         await message.answer(
@@ -365,6 +379,12 @@ async def handle_document_message(
     except ValueError as exc:
         await message.answer(f"Неподдерживаемый формат файла: {exc}", parse_mode=None)
         return
+    except RateLimitError as exc:
+        logger.warning(
+            "Rate limit reached while processing document '%s': %s", filename, exc
+        )
+        await message.answer(format_rate_limit_message(exc), parse_mode=None)
+        return
     except Exception:
         logger.exception("Failed to process document '%s'", filename)
         await message.answer(
@@ -406,6 +426,10 @@ async def handle_text_message(
             extra_context=extra_context,
             images=fwd_images or None,
         )
+    except RateLimitError as exc:
+        logger.warning("Rate limit reached while generating reply: %s", exc)
+        await message.answer(format_rate_limit_message(exc), parse_mode=None)
+        return
     except Exception:
         logger.exception("Failed to generate assistant reply")
         await message.answer(
