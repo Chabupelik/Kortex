@@ -6,12 +6,14 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from aiogram import Bot, types
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 
 from app.routers.chat import handle_text_message, handle_voice_message
 from app.routers.common import help_command, start_command
 from app.schemas.assistant import LLMCompletion, ToolCallInfo
 from app.services.assistant_service import AssistantService
-from app.utils.telegram import split_message
+from app.utils.telegram import answer_long, markdown_to_telegram_html, split_message
 
 
 class FakeLLMClient:
@@ -81,6 +83,41 @@ def test_split_message_respects_max_length() -> None:
     assert all(len(chunk) <= 100 for chunk in chunks)
 
 
+def test_markdown_to_telegram_html_formatting_and_escaping() -> None:
+    raw = (
+        "### Итоги\n"
+        "- **Анализ**: `my_snake_case` и a < b & C++\n"
+        "*Курсив* и [ссылка](https://example.com)\n"
+        "```python\n"
+        "x = 1 < 2\n"
+        "```"
+    )
+    rendered = markdown_to_telegram_html(raw)
+    assert "<b>Итоги</b>" in rendered
+    assert (
+        "• <b>Анализ</b>: <code>my_snake_case</code> и a &lt; b &amp; C++" in rendered
+    )
+    assert "<i>Курсив</i>" in rendered
+    assert '<a href="https://example.com">ссылка</a>' in rendered
+    assert '<pre><code class="language-python">x = 1 &lt; 2</code></pre>' in rendered
+
+
+async def test_answer_long_falls_back_on_telegram_bad_request() -> None:
+    msg = MagicMock(spec=types.Message)
+    msg.answer = AsyncMock(
+        side_effect=[
+            TelegramBadRequest(method=MagicMock(), message="can't parse entities"),
+            None,
+        ]
+    )
+
+    await answer_long(msg, "**Привет**")
+    assert msg.answer.await_count == 2
+    assert msg.answer.await_args_list[0].kwargs == {"parse_mode": ParseMode.HTML}
+    assert msg.answer.await_args_list[1].args == ("**Привет**",)
+    assert msg.answer.await_args_list[1].kwargs == {"parse_mode": None}
+
+
 async def test_routers_commands_and_chat() -> None:
     fake_llm = FakeLLMClient()
     service = AssistantService(fake_llm)
@@ -98,7 +135,9 @@ async def test_routers_commands_and_chat() -> None:
 
     msg.answer.reset_mock()
     await handle_text_message(msg, service)
-    msg.answer.assert_awaited_once_with("Привет! Чем помочь?", parse_mode=None)
+    msg.answer.assert_awaited_once_with(
+        "Привет! Чем помочь?", parse_mode=ParseMode.HTML
+    )
 
     # Voice handler
     fake_llm.completions = [LLMCompletion(content="Принял голосовое.")]

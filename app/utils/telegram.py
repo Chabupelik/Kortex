@@ -1,14 +1,90 @@
 from __future__ import annotations
 
+import html
+import logging
+import re
+
 from aiogram import types
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
+
+logger = logging.getLogger(__name__)
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+_MARKDOWN_SPLIT_LENGTH = 3500
+
+_FENCED_CODE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```")
+_FENCED_PLAIN_RE = re.compile(r"```([\s\S]*?)```")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)")
+_HEADING_RE = re.compile(r"(?m)^#{1,6}[ \t]+(.+)$")
+_BOLD_STAR_RE = re.compile(r"\*\*(.+?)\*\*")
+_BOLD_UNDER_RE = re.compile(r"(?<!\w)__(.+?)__(?!\w)")
+_STRIKE_RE = re.compile(r"~~(.+?)~~")
+_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)")
+_ITALIC_UNDER_RE = re.compile(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])")
+_BULLET_RE = re.compile(r"(?m)^([ \t]{0,4})[-*][ \t]+")
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    """Convert common LLM Markdown formatting into safe Telegram HTML."""
+    if not text:
+        return ""
+
+    tokens: list[str] = []
+
+    def _store(rendered: str) -> str:
+        idx = len(tokens)
+        tokens.append(rendered)
+        return f"\x00KORTEX{idx}\x00"
+
+    def _replace_fenced(match: re.Match[str]) -> str:
+        lang = match.group(1).strip()
+        code = html.escape(match.group(2).rstrip("\r\n"), quote=False)
+        if lang:
+            safe_lang = html.escape(lang, quote=True)
+            return _store(
+                f'<pre><code class="language-{safe_lang}">{code}</code></pre>'
+            )
+        return _store(f"<pre>{code}</pre>")
+
+    def _replace_fenced_plain(match: re.Match[str]) -> str:
+        code = html.escape(match.group(1).strip("\r\n"), quote=False)
+        return _store(f"<pre>{code}</pre>")
+
+    def _replace_inline_code(match: re.Match[str]) -> str:
+        code = html.escape(match.group(1), quote=False)
+        return _store(f"<code>{code}</code>")
+
+    def _replace_link(match: re.Match[str]) -> str:
+        label = html.escape(match.group(1), quote=False)
+        url = html.escape(match.group(2), quote=True)
+        return _store(f'<a href="{url}">{label}</a>')
+
+    rendered = _FENCED_CODE_RE.sub(_replace_fenced, text)
+    rendered = _FENCED_PLAIN_RE.sub(_replace_fenced_plain, rendered)
+    rendered = _INLINE_CODE_RE.sub(_replace_inline_code, rendered)
+    rendered = _LINK_RE.sub(_replace_link, rendered)
+
+    rendered = html.escape(rendered, quote=False)
+    rendered = _HEADING_RE.sub(r"<b>\1</b>", rendered)
+    rendered = _BOLD_STAR_RE.sub(r"<b>\1</b>", rendered)
+    rendered = _BOLD_UNDER_RE.sub(r"<b>\1</b>", rendered)
+    rendered = _STRIKE_RE.sub(r"<s>\1</s>", rendered)
+    rendered = _ITALIC_STAR_RE.sub(r"<i>\1</i>", rendered)
+    rendered = _ITALIC_UNDER_RE.sub(r"<i>\1</i>", rendered)
+    rendered = _BULLET_RE.sub(r"\1• ", rendered)
+
+    for idx, token in enumerate(tokens):
+        rendered = rendered.replace(f"\x00KORTEX{idx}\x00", token)
+    return rendered
 
 
 def split_message(
     text: str,
     max_length: int = TELEGRAM_MAX_MESSAGE_LENGTH,
 ) -> list[str]:
+    """Split text into Telegram-safe chunks preserving line/word boundaries when possible."""
     if not text:
         return [""]
     if len(text) <= max_length:
@@ -36,7 +112,27 @@ def split_message(
 async def answer_long(
     message: types.Message,
     text: str,
-    parse_mode: str | None = None,
+    format_markdown: bool = True,
 ) -> None:
-    for chunk in split_message(text):
-        await message.answer(chunk, parse_mode=parse_mode)
+    """Send text formatted as Telegram HTML, falling back to plain text if needed."""
+    chunk_limit = (
+        _MARKDOWN_SPLIT_LENGTH if format_markdown else TELEGRAM_MAX_MESSAGE_LENGTH
+    )
+    for chunk in split_message(text, max_length=chunk_limit):
+        if not format_markdown:
+            await message.answer(chunk, parse_mode=None)
+            continue
+
+        rendered = markdown_to_telegram_html(chunk)
+        if len(rendered) > TELEGRAM_MAX_MESSAGE_LENGTH:
+            for plain_chunk in split_message(
+                chunk, max_length=TELEGRAM_MAX_MESSAGE_LENGTH
+            ):
+                await message.answer(plain_chunk, parse_mode=None)
+            continue
+
+        try:
+            await message.answer(rendered, parse_mode=ParseMode.HTML)
+        except TelegramBadRequest:
+            logger.warning("Telegram HTML parse failed, falling back to plain text")
+            await message.answer(chunk, parse_mode=None)
