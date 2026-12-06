@@ -28,4 +28,5 @@ def register_code_tools(
         description="Run isolated Python for exact math, dates, or parsing.",
         args_schema=RunPythonArgs,
         handler=_run_python,
+        domain="python",
     )

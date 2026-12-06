@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,6 +22,7 @@ class ToolDefinition:
     description: str
     args_schema: type[BaseModel]
     handler: Callable[[ToolContext, Any], Awaitable[Any]]
+    domain: str = "general"
 
 
 def _clean_json_schema(node: Any, in_properties: bool = False) -> Any:
@@ -68,21 +69,38 @@ class ToolRegistry:
         description: str,
         args_schema: type[BaseModel],
         handler: Callable[[ToolContext, Any], Awaitable[Any]],
+        domain: str = "general",
     ) -> None:
         self._tools[name] = ToolDefinition(
             name=name,
             description=description,
             args_schema=args_schema,
             handler=handler,
+            domain=domain,
         )
 
     @property
     def has_tools(self) -> bool:
         return bool(self._tools)
 
-    def openai_schemas(self) -> list[dict[str, Any]]:
+    def domains(self) -> list[str]:
+        return list(dict.fromkeys(tool.domain for tool in self._tools.values()))
+
+    def describe_domains(self) -> dict[str, list[tuple[str, str]]]:
+        grouped: dict[str, list[tuple[str, str]]] = {}
+        for tool in self._tools.values():
+            grouped.setdefault(tool.domain, []).append((tool.name, tool.description))
+        return grouped
+
+    def openai_schemas(
+        self,
+        domains: Collection[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        allowed = set(domains) if domains is not None else None
         schemas: list[dict[str, Any]] = []
         for tool in self._tools.values():
+            if allowed is not None and tool.domain not in allowed:
+                continue
             raw_params = _clean_json_schema(tool.args_schema.model_json_schema())
             schemas.append(
                 {

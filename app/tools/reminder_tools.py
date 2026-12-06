@@ -76,10 +76,12 @@ def register_reminder_tools(
         description="Schedule one-time or cron reminder.",
         args_schema=SetReminderArgs,
         handler=_set_reminder,
+        domain="reminders",
     )
     registry.register(
         name="manage_reminders",
         description="List or cancel active reminders.",
         args_schema=ManageRemindersArgs,
         handler=_manage_reminders,
+        domain="reminders",
     )

@@ -54,16 +54,19 @@ def register_web_tools(
         description="Search the web for fresh info.",
         args_schema=WebSearchArgs,
         handler=_web_search,
+        domain="web",
     )
     registry.register(
         name="fetch_url",
         description="Read text from a web URL.",
         args_schema=FetchUrlArgs,
         handler=_fetch_url,
+        domain="web",
     )
     registry.register(
         name="get_weather",
         description="Get current weather and forecast.",
         args_schema=GetWeatherArgs,
         handler=_get_weather,
+        domain="web",
     )

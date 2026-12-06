@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from app.routers.chat import handle_text_message, handle_voice_message
 from app.routers.common import help_command, start_command
 from app.schemas.assistant import LLMCompletion, ToolCallInfo, UserContext
-from app.services.assistant_service import AssistantService
+from app.services.assistant_service import AssistantService, _parse_router_decision
 from app.tools.registry import ToolContext, ToolRegistry
 from app.utils.telegram import answer_long, markdown_to_telegram_html, split_message
 
@@ -35,7 +35,10 @@ class FakeLLMClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
         model_override: str | None = None,
+        tool_choice: str | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMCompletion:
+        _ = (tools, temperature, model_override, tool_choice, response_format)
         self.calls.append(messages)
         if self.completions:
             return self.completions.pop(0)
@@ -216,8 +219,19 @@ class _BadRequestLLMClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
         model_override: str | None = None,
+        tool_choice: str | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMCompletion:
-        self.calls.append({"messages": messages, "tools": tools})
+        self.calls.append(
+            {
+                "messages": messages,
+                "tools": tools,
+                "temperature": temperature,
+                "model_override": model_override,
+                "tool_choice": tool_choice,
+                "response_format": response_format,
+            }
+        )
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
@@ -325,3 +339,124 @@ async def test_assistant_recovers_from_tool_validation_bad_request() -> None:
     assistant_err = AssistantService(llm_non_tool, tool_registry=registry)
     with pytest.raises(BadRequestError):
         await assistant_err.generate_reply("Привет", user_id=101)
+
+
+async def test_intent_router_narrows_domains_forces_required_and_falls_back() -> None:
+    assert _parse_router_decision(
+        '<think>нужна задача</think>\n{"domains": ["tasks", "unknown"], "must_call_tool": true}',
+        ["memory", "tasks", "web"],
+    ) == (["tasks"], True)
+    assert _parse_router_decision(
+        '{"domains": ["unknown"], "must_call_tool": true}',
+        ["memory", "tasks"],
+    ) == (None, False)
+    assert _parse_router_decision("not json", ["memory", "tasks"]) == (None, False)
+
+    class _DummyArgs(BaseModel):
+        value: str = Field(description="val")
+
+    registry = ToolRegistry()
+
+    async def _mem_handler(ctx: ToolContext, args: _DummyArgs) -> dict[str, Any]:
+        _ = ctx
+        return {"saved": args.value}
+
+    async def _task_handler(ctx: ToolContext, args: _DummyArgs) -> dict[str, Any]:
+        _ = ctx
+        return {"deleted": args.value}
+
+    registry.register(
+        "save_memory", "Save memory", _DummyArgs, _mem_handler, domain="memory"
+    )
+    registry.register(
+        "manage_tasks", "Manage tasks", _DummyArgs, _task_handler, domain="tasks"
+    )
+
+    assert registry.domains() == ["memory", "tasks"]
+    assert len(registry.openai_schemas(domains=["tasks"])) == 1
+
+    llm_chat = _BadRequestLLMClient(
+        [
+            LLMCompletion(content='{"domains": [], "must_call_tool": false}'),
+            LLMCompletion(content="Привет!"),
+        ]
+    )
+    svc_chat = AssistantService(
+        llm_chat, tool_registry=registry, enable_intent_router=True
+    )
+    chat_reply = await svc_chat.generate_reply("Привет!", user_id=101)
+    assert chat_reply.text == "Привет!"
+    assert llm_chat.calls[0]["response_format"] == {"type": "json_object"}
+    assert llm_chat.calls[1]["tools"] is None
+
+    llm_tasks = _BadRequestLLMClient(
+        [
+            LLMCompletion(content='{"domains": ["tasks"], "must_call_tool": true}'),
+            LLMCompletion(
+                tool_calls=[
+                    ToolCallInfo(
+                        id="t1",
+                        name="manage_tasks",
+                        arguments='{"value": "2"}',
+                    )
+                ],
+                raw_message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "t1",
+                            "type": "function",
+                            "function": {
+                                "name": "manage_tasks",
+                                "arguments": '{"value": "2"}',
+                            },
+                        }
+                    ],
+                },
+            ),
+            LLMCompletion(content="Удалил задачу #2."),
+        ]
+    )
+    svc_tasks = AssistantService(
+        llm_tasks,
+        tool_registry=registry,
+        enable_intent_router=True,
+        router_model="fast-router",
+    )
+    task_reply = await svc_tasks.generate_reply("удали вторую", user_id=101)
+    assert task_reply.text == "Удалил задачу #2."
+    assert task_reply.tool_calls_used == 1
+    assert llm_tasks.calls[0]["model_override"] == "fast-router"
+    assert len(llm_tasks.calls[1]["tools"]) == 1
+    assert llm_tasks.calls[1]["tools"][0]["function"]["name"] == "manage_tasks"
+    assert llm_tasks.calls[1]["tool_choice"] == "required"
+    assert llm_tasks.calls[2]["tool_choice"] is None
+
+    llm_req_fallback = _BadRequestLLMClient(
+        [
+            LLMCompletion(content='{"domains": ["memory"], "must_call_tool": true}'),
+            _make_bad_request("Tool choice is required, but model did not call a tool"),
+            LLMCompletion(content="Ответил текстом после auto."),
+        ]
+    )
+    svc_req_fb = AssistantService(
+        llm_req_fallback, tool_registry=registry, enable_intent_router=True
+    )
+    req_fb_reply = await svc_req_fb.generate_reply("Просто спросил", user_id=101)
+    assert req_fb_reply.text == "Ответил текстом после auto."
+    assert llm_req_fallback.calls[1]["tool_choice"] == "required"
+    assert llm_req_fallback.calls[2]["tool_choice"] == "auto"
+
+    llm_router_err = _BadRequestLLMClient(
+        [
+            RuntimeError("router unavailable"),
+            LLMCompletion(content="Обычный ответ со всеми тулами."),
+        ]
+    )
+    svc_router_err = AssistantService(
+        llm_router_err, tool_registry=registry, enable_intent_router=True
+    )
+    err_reply = await svc_router_err.generate_reply("Привет", user_id=101)
+    assert err_reply.text == "Обычный ответ со всеми тулами."
+    assert len(llm_router_err.calls[1]["tools"]) == 2

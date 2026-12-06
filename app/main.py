@@ -81,6 +81,8 @@ def create_container(
         memory_service=memory_service,
         tool_registry=tool_registry,
         vision_model=cfg.openai_vision_model,
+        enable_intent_router=cfg.intent_router_enabled,
+        router_model=cfg.openai_router_model,
     )
     forward_buffer = ForwardBufferService(timezone_name=cfg.timezone)
     return {

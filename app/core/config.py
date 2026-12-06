@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     openai_whisper_model: str = "whisper-1"
     openai_vision_model: str = ""
+    openai_router_model: str = ""
+    intent_router_enabled: bool = True
 
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_dim: int = 384

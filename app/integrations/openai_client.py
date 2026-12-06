@@ -28,6 +28,8 @@ class OpenAIClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
         model_override: str | None = None,
+        tool_choice: str | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMCompletion:
         kwargs: dict[str, Any] = {
             "model": model_override or self._chat_model,
@@ -36,7 +38,9 @@ class OpenAIClient:
         }
         if tools:
             kwargs["tools"] = tools
-            kwargs["tool_choice"] = "auto"
+            kwargs["tool_choice"] = tool_choice or "auto"
+        if response_format is not None:
+            kwargs["response_format"] = response_format
 
         response = await self._client.chat.completions.create(**kwargs)
         message = response.choices[0].message

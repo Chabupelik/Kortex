@@ -111,22 +111,26 @@ def register_memory_tools(
         description="Save new personal fact, habit, setup, or project note.",
         args_schema=SaveMemoryArgs,
         handler=_save_memory,
+        domain="memory",
     )
     registry.register(
         name="search_memory",
         description="Search saved notes and personal facts.",
         args_schema=SearchMemoryArgs,
         handler=_search_memory,
+        domain="memory",
     )
     registry.register(
         name="update_memory",
         description="Update an existing memory entry by ID.",
         args_schema=UpdateMemoryArgs,
         handler=_update_memory,
+        domain="memory",
     )
     registry.register(
         name="delete_memory",
         description="Delete a wrong, outdated, or duplicate memory by ID.",
         args_schema=DeleteMemoryArgs,
         handler=_delete_memory,
+        domain="memory",
     )

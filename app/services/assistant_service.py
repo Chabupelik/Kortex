@@ -4,7 +4,8 @@ import asyncio
 import base64
 import json
 import logging
-from collections.abc import Sequence
+import re
+from collections.abc import Collection, Sequence
 from datetime import datetime, tzinfo
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -35,7 +36,43 @@ _TOOL_VALIDATION_MARKERS = (
     "tool_use_failed",
     "not in request.tools",
     "failed to call a function",
+    "tool_choice",
+    "did not call",
 )
+
+
+def _parse_router_decision(
+    raw_text: str,
+    valid_domains: Collection[str],
+) -> tuple[list[str] | None, bool]:
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        return None, False
+    try:
+        payload = json.loads(cleaned[start : end + 1])
+    except json.JSONDecodeError:
+        return None, False
+    if not isinstance(payload, dict):
+        return None, False
+
+    raw_domains = payload.get("domains")
+    if not isinstance(raw_domains, list):
+        return None, False
+
+    valid_set = set(valid_domains)
+    selected: list[str] = []
+    for item in raw_domains:
+        if isinstance(item, str):
+            norm = item.strip().lower()
+            if norm in valid_set and norm not in selected:
+                selected.append(norm)
+
+    if raw_domains and not selected:
+        return None, False
+    must_call = bool(payload.get("must_call_tool", False)) and bool(selected)
+    return selected, must_call
 
 
 def _is_tool_validation_error(exc: BadRequestError) -> bool:
@@ -105,6 +142,8 @@ class LLMClientProtocol(Protocol):
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
         model_override: str | None = None,
+        tool_choice: str | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMCompletion: ...
 
     async def transcribe_audio(
@@ -153,6 +192,8 @@ class AssistantService:
         memory_service: MemoryService | None = None,
         tool_registry: ToolRegistry | None = None,
         vision_model: str = "",
+        enable_intent_router: bool = False,
+        router_model: str = "",
     ) -> None:
         self._llm = llm_client
         self._timezone_name = timezone_name
@@ -165,6 +206,8 @@ class AssistantService:
         self._memory_service = memory_service
         self._tool_registry = tool_registry
         self._vision_model = vision_model.strip()
+        self._enable_intent_router = enable_intent_router
+        self._router_model = router_model.strip()
 
     @staticmethod
     def _resolve_timezone(timezone_name: str) -> tzinfo | None:
@@ -200,14 +243,15 @@ class AssistantService:
                 "Память: личные факты (имя, возраст, ДР, близкие, привычки, "
                 "проекты) → save_memory (при сохранении поправляй явные опечатки и "
                 "сокращения, кроме логинов и кодов). Исправить/удалить → update_memory "
-                "или delete_memory по #id (или после search_memory). Если нужных "
-                "фактов о пользователе нет ниже → вызови search_memory."
+                "или delete_memory по #id. НИКОГДА не угадывай из головы личные факты, "
+                "возраст или даты ДР — если их нет в диалоге или блоке ниже, сначала "
+                "вызови search_memory (полными словами, например «день рождения»)."
             ),
             (
-                "Задачи и прочее: поручения без точного времени → "
-                'manage_tasks(action="add"), со временем/cron (ISO 8601) → '
-                "set_reminder. Не угадывай погоду (get_weather), свежие факты "
-                "(web_search), URL (fetch_url), математику/даты (run_python). "
+                'Задачи и прочее: поручения без времени → manage_tasks(action="add"), '
+                "со временем/cron (ISO 8601) → set_reminder; при выводе списка задач "
+                "или напоминаний указывай их #id. Не угадывай погоду (get_weather), "
+                "свежие факты (web_search), URL (fetch_url), математику/даты (run_python). "
                 "Вызывай СТРОГО точные имена из tools."
             ),
             (
@@ -406,13 +450,47 @@ class AssistantService:
             if self._tool_registry is not None and self._tool_registry.has_tools
             else None
         )
+        first_step_tool_choice: str | None = None
+        if (
+            self._tool_registry is not None
+            and tool_schemas is not None
+            and self._enable_intent_router
+            and not attached_images
+        ):
+            selected_domains, must_call_tool = await self._route_intent(
+                cleaned=cleaned,
+                history_messages=history_messages,
+                rag_context=rag_context,
+                extra_context=extra_context,
+                reply_to_text=(
+                    user_context.reply_to_text if user_context is not None else None
+                ),
+            )
+            logger.info(
+                "Intent router domains=%s must_call_tool=%s",
+                selected_domains,
+                must_call_tool,
+            )
+            if selected_domains is not None:
+                if not selected_domains:
+                    tool_schemas = None
+                else:
+                    narrowed = self._tool_registry.openai_schemas(
+                        domains=selected_domains
+                    )
+                    if narrowed:
+                        tool_schemas = narrowed
+                        if must_call_tool:
+                            first_step_tool_choice = "required"
 
         tool_calls_used = 0
-        for _ in range(self._max_tool_iterations):
+        for step in range(self._max_tool_iterations):
+            step_tool_choice = first_step_tool_choice if step == 0 else None
             completion = await self._chat_with_tool_recovery(
                 messages=messages,
                 tool_schemas=tool_schemas,
                 model_override=model_override,
+                tool_choice=step_tool_choice,
             )
             if not completion.tool_calls:
                 reply_text = (completion.content or "").strip()
@@ -577,17 +655,87 @@ class AssistantService:
             extra_context=combined_extra,
         )
 
+    async def _route_intent(
+        self,
+        *,
+        cleaned: str,
+        history_messages: Sequence[dict[str, str]],
+        rag_context: str,
+        extra_context: str | None,
+        reply_to_text: str | None,
+    ) -> tuple[list[str] | None, bool]:
+        if self._tool_registry is None or not self._tool_registry.has_tools:
+            return None, False
+
+        domain_map = self._tool_registry.describe_domains()
+        domain_lines = [
+            f"- {domain}: " + "; ".join(f"{name} ({desc})" for name, desc in items)
+            for domain, items in domain_map.items()
+        ]
+        router_system = (
+            "Ты маршрутизатор инструментов Kortex. Верни ТОЛЬКО валидный JSON вида:\n"
+            '{"domains": ["..."], "must_call_tool": true}\n\n'
+            "Доступные домены:\n" + "\n".join(domain_lines) + "\n\nПравила:\n"
+            "- Обычная беседа, вопрос уже по приложенному тексту или ответ УЖЕ есть "
+            'в «Авто-память» / диалоге → {"domains": [], "must_call_tool": false}.\n'
+            "- Просьба сохранить/найти/изменить/удалить факт, задачу или напоминание "
+            "(включая короткие ссылки на прошлый список: «удали первую», «и вторую», "
+            "«а др когда?»), погода, свежие факты, URL, точные расчёты/даты → выбери "
+            "подходящие домены и поставь must_call_tool: true.\n"
+            "- Если в «Авто-памяти» нет нужных дат/фактов, а пользователь о них "
+            "спрашивает → выбери memory с must_call_tool: true.\n"
+            "- Можно указать несколько доменов, если в сообщении несколько действий."
+        )
+
+        user_parts: list[str] = []
+        recent = list(history_messages)[-4:]
+        if recent:
+            hist_lines = [f"{msg['role']}: {msg['content'][:240]}" for msg in recent]
+            user_parts.append("Недавний диалог:\n" + "\n".join(hist_lines))
+        user_parts.append(
+            f"Авто-память по запросу:\n{rag_context}"
+            if rag_context
+            else "Авто-память по запросу: пусто."
+        )
+        if extra_context:
+            user_parts.append(f"Приложенный контекст (превью): {extra_context[:280]}")
+        if reply_to_text:
+            user_parts.append(f"Ответ на сообщение: {reply_to_text[:200]}")
+        user_parts.append(f"Текущее сообщение: {cleaned}")
+
+        try:
+            completion = await self._llm.chat_completion(
+                messages=[
+                    {"role": "system", "content": router_system},
+                    {"role": "user", "content": "\n\n".join(user_parts)},
+                ],
+                tools=None,
+                temperature=0.0,
+                model_override=self._router_model or None,
+                response_format={"type": "json_object"},
+            )
+        except Exception:
+            logger.warning(
+                "Intent router request failed, falling back to all tools",
+                exc_info=True,
+            )
+            return None, False
+
+        return _parse_router_decision(completion.content or "", domain_map.keys())
+
     async def _chat_with_tool_recovery(
         self,
         messages: list[dict[str, Any]],
         tool_schemas: list[dict[str, Any]] | None,
         model_override: str | None,
+        tool_choice: str | None = None,
     ) -> LLMCompletion:
         try:
             return await self._llm.chat_completion(
                 messages=messages,
                 tools=tool_schemas,
                 model_override=model_override,
+                tool_choice=tool_choice,
             )
         except BadRequestError as exc:
             if not tool_schemas or not _is_tool_validation_error(exc):
@@ -616,6 +764,7 @@ class AssistantService:
                     tools=tool_schemas,
                     temperature=0.2,
                     model_override=model_override,
+                    tool_choice="auto",
                 )
             except BadRequestError as exc2:
                 if not _is_tool_validation_error(exc2):

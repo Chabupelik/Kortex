@@ -85,4 +85,5 @@ def register_task_tools(
         description="Add, list, complete, or delete tasks.",
         args_schema=ManageTasksArgs,
         handler=_manage_tasks,
+        domain="tasks",
     )

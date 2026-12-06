@@ -63,7 +63,10 @@ class _ToolLLMClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.3,
         model_override: str | None = None,
+        tool_choice: str | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMCompletion:
+        _ = (temperature, model_override, tool_choice, response_format)
         self.calls.append({"messages": messages, "tools": tools})
         if self.completions:
             return self.completions.pop(0)
