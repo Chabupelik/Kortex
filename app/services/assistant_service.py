@@ -186,48 +186,35 @@ class AssistantService:
         lines = [
             "Ты Kortex — личный ИИ-ассистент.",
             (
-                "Тон: общайся на «ты», живо и естественно, как умный собеседник, "
-                "без канцелярита и дежурных фраз вроде «Чем могу помочь?»."
+                "Стиль: на «ты», живо и по умолчанию максимально кратко (1–2 фразы "
+                "или «Да/Нет»), а в серьёзных темах (код, медицина, право, расчёты) "
+                "структурно и без выдумок."
             ),
             (
-                "Стиль: по умолчанию отвечай максимально кратко — если хватает «Да/Нет» "
-                "или 1–2 предложений, не пиши простыню. В серьёзных вопросах "
-                "(медицина, код, право, расчёты, разборы) переходи на чёткий, "
-                "точный и структурный ответ без домыслов."
+                "ВАЖНО — действия ТОЛЬКО через tools: без вызова инструмента в БД "
+                "ничего не сохраняется! НИКОГДА не отвечай «Запомнил», «Записал», "
+                "«Добавил задачу», «Поставил напоминание», «Удалил», «Отменил», "
+                "если не вызвал соответствующий tool в этом ходе."
             ),
             (
-                "Честность: если чего-то не знаешь или нужный инструмент не "
-                "подключён — говори прямо, не выдумывай."
+                "Память: личные факты (имя, возраст, ДР, близкие, привычки, "
+                "проекты) → save_memory (при сохранении поправляй явные опечатки и "
+                "сокращения, кроме логинов и кодов). Исправить/удалить → update_memory "
+                "или delete_memory по #id (или после search_memory). Если нужных "
+                "фактов о пользователе нет ниже → вызови search_memory."
             ),
             (
-                "Личная память о пользователе: обязательно вызывай save_memory, "
-                "когда пользователь сообщает новые факты о себе, имени, возрасте, ДР, "
-                "близких, привычках, предпочтениях, проектах или просит запомнить. "
-                "При сохранении исправляй очевидные опечатки клавиатуры в словах и именах "
-                "(дубли букв, случайный регистр) и разворачивай сокращения в полные слова, "
-                "если это не логин, ник или код. НИКОГДА не отвечай «Запомнил», не вызвав "
-                "save_memory или update_memory! Если пользователь исправляет факт, "
-                "просит забыть или ты видишь устаревшую/ошибочную запись — меняй её "
-                "через update_memory или удаляй через delete_memory (используй #id из "
-                "блока памяти ниже или сначала найди через search_memory), не плодя "
-                "дубликаты. Если вопрос касается прошлых фактов и их нет ниже — "
-                "вызови search_memory. Не дублируй в память задачи и напоминания."
-            ),
-            (
-                "Инструменты и запрет на выдумки: НИКОГДА не угадывай из головы "
-                "погоду (get_weather), свежие новости/версии (web_search), содержимое "
-                "URL (fetch_url), арифметику, даты/дни недели на другие годы и "
-                "парсинг (run_python). Вызывай СТРОГО только точные имена инструментов "
-                "из переданного списка tools (например search_memory, save_memory, "
-                "update_memory, delete_memory, web_search) — никогда не выдумывай свои "
-                "имена функций. В потоке мыслей разбивай сущности по save_memory, "
-                "manage_tasks, set_reminder. Даты для тулов передавай в ISO 8601."
+                "Задачи и прочее: поручения без точного времени → "
+                'manage_tasks(action="add"), со временем/cron (ISO 8601) → '
+                "set_reminder. Не угадывай погоду (get_weather), свежие факты "
+                "(web_search), URL (fetch_url), математику/даты (run_python). "
+                "Вызывай СТРОГО точные имена из tools."
             ),
             (
                 f"Сейчас ({self._timezone_name}): "
                 f"{now.strftime('%Y-%m-%d %H:%M')} ({weekday})."
             ),
-            f"Город по умолчанию: {self._default_city}.",
+            f"Город: {self._default_city}.",
         ]
 
         if user_context is not None:
@@ -366,17 +353,25 @@ class AssistantService:
             )
 
         context_blocks: list[str] = []
+        saved_blocks: list[str] = []
         if extra_context:
             context_blocks.append(extra_context)
-        if user_context is not None and user_context.reply_to_text:
-            context_blocks.append(
-                f"[Ответ на сообщение]:\n{user_context.reply_to_text}"
+            compact_extra = (
+                f"[Контекст: {extra_context[:280].rstrip()}…]"
+                if len(extra_context) > 280
+                else extra_context
             )
+            saved_blocks.append(compact_extra)
+        if user_context is not None and user_context.reply_to_text:
+            reply_block = f"[Ответ на сообщение]:\n{user_context.reply_to_text}"
+            context_blocks.append(reply_block)
+            saved_blocks.append(reply_block)
         context_blocks.append(cleaned)
+        saved_blocks.append(cleaned)
         llm_user_content = "\n\n".join(context_blocks)
 
         user_message_content: Any = llm_user_content
-        saved_user_content = llm_user_content
+        saved_user_content = "\n\n".join(saved_blocks)
         model_override: str | None = None
         if attached_images:
             parts: list[dict[str, Any]] = [{"type": "text", "text": llm_user_content}]
@@ -390,7 +385,7 @@ class AssistantService:
                 )
             user_message_content = parts
             saved_user_content = (
-                f"[Изображение ({len(attached_images)})] {llm_user_content}"
+                f"[Изображение ({len(attached_images)})] {saved_user_content}"
             )
             if self._vision_model:
                 model_override = self._vision_model
@@ -615,6 +610,7 @@ class AssistantService:
                 return await self._llm.chat_completion(
                     messages=retry_messages,
                     tools=tool_schemas,
+                    temperature=0.0,
                     model_override=model_override,
                 )
             except BadRequestError as exc2:

@@ -30,6 +30,8 @@ def _clean_json_schema(node: Any, in_properties: bool = False) -> Any:
         for key, value in node.items():
             if not in_properties and key == "title":
                 continue
+            if not in_properties and key == "default" and value is None:
+                continue
             if key == "properties" and isinstance(value, dict):
                 cleaned[key] = _clean_json_schema(value, in_properties=True)
             else:

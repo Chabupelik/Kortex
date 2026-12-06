@@ -153,3 +153,33 @@ async def test_chat_and_clear_command_with_short_sessions(
 
     await clear_command(clear_msg, service)
     assert "удалено сообщений: <b>2</b>" in clear_msg.answer.await_args.args[0]
+
+
+async def test_extra_context_truncated_in_persisted_history(
+    db_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    fake_llm = _StubLLMClient()
+    fake_llm.completions = [
+        LLMCompletion(content="Разобрал."),
+        LLMCompletion(content="Отвечаю."),
+    ]
+    service = AssistantService(
+        fake_llm,
+        history_limit=10,
+        history_max_chars=6000,
+        session_maker=db_session_maker,
+    )
+
+    huge_extra = "[Пересланные сообщения]:\n" + ("длинное сообщение " * 60)
+    await service.generate_reply(
+        "Что думаешь?",
+        user_id=101,
+        extra_context=huge_extra,
+    )
+    assert huge_extra in fake_llm.calls[0][-1]["content"]
+
+    await service.generate_reply("А что по задачам?", user_id=101)
+    replayed_user = fake_llm.calls[1][1]["content"]
+    assert len(replayed_user) < len(huge_extra)
+    assert "[Контекст:" in replayed_user
+    assert "Что думаешь?" in replayed_user

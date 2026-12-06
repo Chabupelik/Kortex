@@ -10,18 +10,16 @@ from app.tools.registry import ToolContext, ToolRegistry
 
 
 class WebSearchArgs(BaseModel):
-    query: str = Field(description="Web search query")
+    query: str = Field(description="Search query")
     max_results: int = Field(default=5, ge=1, le=8, description="Max results")
 
 
 class FetchUrlArgs(BaseModel):
-    url: str = Field(description="Public http/https URL to read")
+    url: str = Field(description="http/https URL")
 
 
 class GetWeatherArgs(BaseModel):
-    city: str | None = Field(
-        default=None, description="City name; defaults to user's city"
-    )
+    city: str | None = Field(default=None, description="City name")
     days: int = Field(default=3, ge=1, le=7, description="Forecast days")
 
 
@@ -53,19 +51,19 @@ def register_web_tools(
 
     registry.register(
         name="web_search",
-        description="Search the internet for up-to-date information.",
+        description="Search the web for fresh info.",
         args_schema=WebSearchArgs,
         handler=_web_search,
     )
     registry.register(
         name="fetch_url",
-        description="Read clean text content from a specific web URL.",
+        description="Read text from a web URL.",
         args_schema=FetchUrlArgs,
         handler=_fetch_url,
     )
     registry.register(
         name="get_weather",
-        description="Get current weather and forecast for a city.",
+        description="Get current weather and forecast.",
         args_schema=GetWeatherArgs,
         handler=_get_weather,
     )

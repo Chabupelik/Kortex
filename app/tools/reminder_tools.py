@@ -10,17 +10,13 @@ from app.tools.registry import ToolContext, ToolRegistry
 
 class SetReminderArgs(BaseModel):
     text: str = Field(description="Reminder text")
-    run_at: str | None = Field(
-        default=None, description="ISO datetime in user's local timezone"
-    )
-    repeat_cron: str | None = Field(
-        default=None, description="Optional 5-field cron expression"
-    )
+    run_at: str | None = Field(default=None, description="Local ISO datetime")
+    repeat_cron: str | None = Field(default=None, description="5-field cron")
 
 
 class ManageRemindersArgs(BaseModel):
-    action: Literal["list", "cancel"] = Field(description="Action to perform")
-    reminder_id: int | None = Field(default=None, description="Reminder ID for cancel")
+    action: Literal["list", "cancel"]
+    reminder_id: int | None = Field(default=None, description="Reminder ID")
 
 
 def register_reminder_tools(
@@ -77,13 +73,13 @@ def register_reminder_tools(
 
     registry.register(
         name="set_reminder",
-        description="Schedule a one-time or recurring cron reminder.",
+        description="Schedule one-time or cron reminder.",
         args_schema=SetReminderArgs,
         handler=_set_reminder,
     )
     registry.register(
         name="manage_reminders",
-        description="List active reminders or cancel a reminder by ID.",
+        description="List or cancel active reminders.",
         args_schema=ManageRemindersArgs,
         handler=_manage_reminders,
     )

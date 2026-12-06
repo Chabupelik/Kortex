@@ -147,8 +147,8 @@ class MemoryRepository(BaseRepository[Memory]):
         or_expr = _build_or_tsquery(query_text)
         if or_expr:
             fts_score = func.coalesce(
-                func.ts_rank_cd(
-                    func.to_tsvector("russian", Memory.content),
+                func.ts_rank(
+                    func.setweight(func.to_tsvector("russian", Memory.content), "A"),
                     func.to_tsquery("russian", or_expr),
                 ),
                 0.0,

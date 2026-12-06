@@ -9,7 +9,7 @@ from app.tools.registry import ToolContext, ToolRegistry
 
 
 class RunPythonArgs(BaseModel):
-    code: str = Field(description="Python code snippet; print final output to stdout")
+    code: str = Field(description="Python snippet printing output to stdout")
 
 
 def register_code_tools(
@@ -25,10 +25,7 @@ def register_code_tools(
 
     registry.register(
         name="run_python",
-        description=(
-            "Execute an isolated Python snippet (5s timeout) for exact math, "
-            "dates, currency, or JSON/JWT parsing."
-        ),
+        description="Run isolated Python for exact math, dates, or parsing.",
         args_schema=RunPythonArgs,
         handler=_run_python,
     )

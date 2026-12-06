@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import os
+import zipfile
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -195,6 +196,24 @@ def test_document_parsers_and_image_detection() -> None:
     parsed_xlsx = extract_document_text(xlsx_buf.getvalue(), "budget.xlsx")
     assert "[Лист: Бюджет]" in parsed_xlsx
     assert "VPS | 1200" in parsed_xlsx
+
+    pptx_buf = io.BytesIO()
+    with zipfile.ZipFile(pptx_buf, "w") as zf:
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            (
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                "<p:cSld><p:spTree><p:sp><p:txBody>"
+                "<a:p><a:r><a:t>Общие требования</a:t></a:r></a:p>"
+                "<a:p><a:r><a:t>Срок сдачи: </a:t></a:r><a:r><a:t>пятница</a:t></a:r></a:p>"
+                "</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+            ),
+        )
+    parsed_pptx = extract_document_text(pptx_buf.getvalue(), "reqs.pptx")
+    assert "[Слайд 1]" in parsed_pptx
+    assert "Общие требования" in parsed_pptx
+    assert "Срок сдачи: пятница" in parsed_pptx
 
 
 async def test_photo_and_document_handlers_with_vision_override() -> None:

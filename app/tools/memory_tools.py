@@ -9,25 +9,25 @@ from app.tools.registry import ToolContext, ToolRegistry
 
 
 class SaveMemoryArgs(BaseModel):
-    content: str = Field(description="Fact, note, or idea to store")
-    category: str = Field(default="general", description="Short category or project")
-    tags: list[str] = Field(default_factory=list, description="Optional short tags")
+    content: str = Field(description="Fact or note to store")
+    category: str = Field(default="general", description="Short category")
+    tags: list[str] = Field(default_factory=list, description="Short tags")
 
 
 class SearchMemoryArgs(BaseModel):
-    query: str = Field(description="Semantic/keyword search query")
-    limit: int = Field(default=5, ge=1, le=10, description="Max matches")
+    query: str = Field(description="Search query")
+    limit: int = Field(default=5, ge=1, le=10, description="Max results")
 
 
 class UpdateMemoryArgs(BaseModel):
-    memory_id: int = Field(description="ID of existing memory to update")
-    content: str = Field(description="Corrected or updated fact text")
-    category: str | None = Field(default=None, description="Optional updated category")
-    tags: list[str] | None = Field(default=None, description="Optional updated tags")
+    memory_id: int = Field(description="Memory ID")
+    content: str = Field(description="Updated fact text")
+    category: str | None = Field(default=None, description="Category")
+    tags: list[str] | None = Field(default=None, description="Tags")
 
 
 class DeleteMemoryArgs(BaseModel):
-    memory_id: int = Field(description="ID of memory to delete")
+    memory_id: int = Field(description="Memory ID")
 
 
 def register_memory_tools(
@@ -108,33 +108,25 @@ def register_memory_tools(
 
     registry.register(
         name="save_memory",
-        description=(
-            "Save new personal facts, user habits, preferences, setup, projects, "
-            "code snippets, or ideas. Clean obvious keyboard typos in names/words "
-            "and write full terms instead of shorthand when saving. To fix or replace "
-            "an existing memory, prefer update_memory instead of duplicating."
-        ),
+        description="Save new personal fact, habit, setup, or project note.",
         args_schema=SaveMemoryArgs,
         handler=_save_memory,
     )
     registry.register(
         name="search_memory",
-        description="Search saved notes, facts, and project context in long-term memory.",
+        description="Search saved notes and personal facts.",
         args_schema=SearchMemoryArgs,
         handler=_search_memory,
     )
     registry.register(
         name="update_memory",
-        description=(
-            "Update an existing long-term memory entry by ID when fixing a typo, "
-            "correcting an error, or refreshing an outdated fact."
-        ),
+        description="Update an existing memory entry by ID.",
         args_schema=UpdateMemoryArgs,
         handler=_update_memory,
     )
     registry.register(
         name="delete_memory",
-        description="Delete an obsolete, wrong, or duplicate memory entry by ID.",
+        description="Delete a wrong, outdated, or duplicate memory by ID.",
         args_schema=DeleteMemoryArgs,
         handler=_delete_memory,
     )

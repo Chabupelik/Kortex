@@ -107,6 +107,7 @@ async def test_tool_registry_schemas_validation_and_truncation() -> None:
     assert "title" in params["properties"]
     assert params["properties"]["title"]["type"] == "string"
     assert "anyOf" not in params["properties"]["title"]
+    assert "default" not in params["properties"]["title"]
 
     bad = await registry.execute("demo", "{}", ToolContext(user_id=101))
     assert "validation_error" in bad

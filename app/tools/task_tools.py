@@ -9,15 +9,13 @@ from app.tools.registry import ToolContext, ToolRegistry
 
 
 class ManageTasksArgs(BaseModel):
-    action: Literal["add", "list", "complete", "delete"] = Field(
-        description="Action to perform"
-    )
-    title: str | None = Field(default=None, description="Task title for add")
-    project: str | None = Field(default=None, description="Optional project filter")
-    deadline: str | None = Field(default=None, description="ISO datetime deadline")
-    task_id: int | None = Field(default=None, description="Task ID for complete/delete")
+    action: Literal["add", "list", "complete", "delete"]
+    title: str | None = Field(default=None, description="Task title (add)")
+    project: str | None = Field(default=None, description="Project name")
+    deadline: str | None = Field(default=None, description="ISO datetime")
+    task_id: int | None = Field(default=None, description="Task ID")
     status: Literal["pending", "done", "all"] = Field(
-        default="pending", description="Status filter for list"
+        default="pending", description="Filter for list"
     )
 
 
@@ -84,7 +82,7 @@ def register_task_tools(
 
     registry.register(
         name="manage_tasks",
-        description="Add, list, complete, or delete project tasks.",
+        description="Add, list, complete, or delete tasks.",
         args_schema=ManageTasksArgs,
         handler=_manage_tasks,
     )
