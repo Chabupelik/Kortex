@@ -97,6 +97,13 @@ async def test_web_search_falls_back_to_ddgs() -> None:
     assert res["source"] == "duckduckgo"
     assert res["results"][0]["title"] == "Kortex Docs"
 
+    from ddgs.exceptions import DDGSException
+
+    fake_ddgs_instance.text.side_effect = DDGSException("No results found.")
+    with patch("app.integrations.web.DDGS", return_value=fake_ddgs_instance):
+        empty_res = await web.search("github.com/missing/repo", max_results=3)
+    assert empty_res == {"source": "duckduckgo", "results": []}
+
 
 async def test_web_search_news_uses_google_news_rss_sorted_by_freshness() -> None:
     web = WebIntegration(tavily_api_key="")

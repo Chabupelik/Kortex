@@ -737,3 +737,5 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
     )
     saved_assistant = history_repo.add_message.await_args_list[-1].args[2]
     assert "<tool_call" not in saved_assistant
+    assert "Автопамять" in escalate_llm.calls[0]["messages"][0]["content"]
+    assert "ТИХО вызывай save_memory" in escalate_llm.calls[1]["messages"][0]["content"]

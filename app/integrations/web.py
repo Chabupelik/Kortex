@@ -16,6 +16,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 import trafilatura
 from ddgs import DDGS
+from ddgs.exceptions import DDGSException
 
 logger = logging.getLogger(__name__)
 
@@ -600,27 +601,32 @@ class WebIntegration:
         timelimit = _freshness_to_timelimit(freshness)
 
         def _run_ddgs() -> list[dict[str, str]]:
-            with DDGS() as ddgs:
-                if timelimit:
-                    raw = list(
-                        ddgs.text(
-                            query,
-                            region=region,
-                            timelimit=timelimit,
-                            max_results=max_results,
-                        )
-                    )
-                    if not raw and timelimit == "d":
+            raw: list[dict[str, Any]] = []
+            try:
+                with DDGS() as ddgs:
+                    if timelimit:
                         raw = list(
                             ddgs.text(
                                 query,
                                 region=region,
-                                timelimit="w",
+                                timelimit=timelimit,
                                 max_results=max_results,
                             )
                         )
-                else:
-                    raw = list(ddgs.text(query, max_results=max_results))
+                        if not raw and timelimit == "d":
+                            raw = list(
+                                ddgs.text(
+                                    query,
+                                    region=region,
+                                    timelimit="w",
+                                    max_results=max_results,
+                                )
+                            )
+                    else:
+                        raw = list(ddgs.text(query, max_results=max_results))
+            except DDGSException:
+                logger.info("DDGS search returned no results for query=%r", query)
+                return []
             return [
                 {
                     "title": str(item.get("title", "")),
