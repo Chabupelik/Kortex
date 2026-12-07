@@ -8,8 +8,10 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from aiogram import Bot, types
+from openai import APIStatusError
 from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects import postgresql
@@ -631,3 +633,64 @@ async def test_briefing_service_includes_news_and_manual_command(
     assert "Проверить деплой" in pkg.html_fallback
     assert "Стороны согласовали итоговое коммюнике" in pkg.html_fallback
     assert "<a href=" not in pkg.html_fallback
+
+    # 413 payload limit should trigger compact ref-based retry cleanly
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    err_413 = APIStatusError(
+        "Request too large",
+        response=httpx.Response(413, request=req),
+        body=None,
+    )
+    compact_json = json.dumps(
+        {
+            "world": [
+                {
+                    "ref": "w1",
+                    "title": "Итоги саммита",
+                    "date": now.strftime("%d.%m"),
+                    "summary": "Лидеры подписали соглашение.",
+                    "source": "Коммерсантъ Мир",
+                }
+            ],
+            "russia": [],
+            "city": [],
+        },
+        ensure_ascii=False,
+    )
+    retry_llm = MagicMock()
+    retry_llm.chat_completion = AsyncMock(
+        side_effect=[err_413, LLMCompletion(content=compact_json)]
+    )
+    briefing_retry = BriefingService(
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        web_integration=fake_web,
+        llm_client=retry_llm,
+        timezone_name="Europe/Moscow",
+        default_city="Moscow",
+    )
+    curated_retry = await briefing_retry._curate_news_sections(
+        now,
+        "Москва",
+        {
+            "world": [
+                {
+                    "title": "Саммит в Европе",
+                    "source": "Коммерсантъ Мир",
+                    "url": "https://example.com/very-long-" + "%D1%81" * 20,
+                    "published_at": now.isoformat(),
+                    "content": "Подробный текст. " * 40,
+                    "image_url": "https://example.com/w1.jpg",
+                }
+            ],
+            "russia": [],
+            "city": [],
+        },
+    )
+    assert retry_llm.chat_completion.await_count == 2
+    first_prompt = retry_llm.chat_completion.await_args_list[0].kwargs["messages"][1][
+        "content"
+    ]
+    assert "[w1]" in first_prompt
+    assert "%D1%81" not in first_prompt
+    assert curated_retry["world"][0]["image_url"] == "https://example.com/w1.jpg"

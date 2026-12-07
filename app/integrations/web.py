@@ -663,7 +663,7 @@ class WebIntegration:
         items: list[dict[str, Any]],
         *,
         max_items: int = 5,
-        max_chars: int = 1200,
+        max_chars: int = 600,
     ) -> list[dict[str, Any]]:
         if not items or max_items <= 0:
             return items
@@ -898,13 +898,6 @@ class WebIntegration:
                 self.enrich_news_items(city_items, max_items=max_enrich_per_section),
             )
 
-        if enrich:
-            world_items, russia_items, city_items = await asyncio.gather(
-                self.enrich_news_items(world_items, max_items=max_enrich_per_section),
-                self.enrich_news_items(russia_items, max_items=max_enrich_per_section),
-                self.enrich_news_items(city_items, max_items=max_enrich_per_section),
-            )
-
         return {
             "world": world_items,
             "russia": russia_items,
@@ -912,7 +905,15 @@ class WebIntegration:
         }
 
     async def fetch_url(self, url: str) -> dict[str, Any]:
-        safe_url = await asyncio.to_thread(_validate_public_url, url)
+        cleaned = url.strip().strip("<>\"'»«")
+        if (
+            "://" not in cleaned
+            and not cleaned.startswith("/")
+            and ":" not in cleaned.split("/", 1)[0]
+            and "." in cleaned.split("/", 1)[0]
+        ):
+            cleaned = f"https://{cleaned}"
+        safe_url = await asyncio.to_thread(_validate_public_url, cleaned)
 
         async with httpx.AsyncClient(
             timeout=15.0,

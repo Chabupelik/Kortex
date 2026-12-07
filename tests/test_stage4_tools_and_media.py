@@ -279,6 +279,36 @@ async def test_fetch_news_digest_filters_fresh_and_aggregates_sections() -> None
         "Областной форум прошёл в соседнем районе"
     )
 
+    with (
+        patch.object(web, "fetch_rss_feed", side_effect=_fake_feed),
+        patch.object(web, "search_news", new=AsyncMock(return_value=city_search)),
+        patch.object(
+            web, "enrich_news_items", side_effect=lambda items, **kw: items
+        ) as enrich_spy,
+    ):
+        await web.fetch_news_digest("Казань", per_section=6, enrich=True)
+    assert enrich_spy.await_count == 3
+
+    # Schemeless domain should normalize to https:// before public URL validation
+    page_resp = MagicMock()
+    page_resp.raise_for_status = MagicMock()
+    page_resp.headers = {"content-type": "text/plain"}
+    page_resp.encoding = "utf-8"
+    page_resp.url = "https://github.com/example/repo"
+    page_resp.content = b"Project README"
+    page_client = AsyncMock()
+    page_client.__aenter__.return_value = page_client
+    page_client.get = AsyncMock(return_value=page_resp)
+    with (
+        patch(
+            "app.integrations.web._validate_public_url", side_effect=lambda u: u
+        ) as v_spy,
+        patch("app.integrations.web.httpx.AsyncClient", return_value=page_client),
+    ):
+        fetched = await web.fetch_url("github.com/example/repo")
+    v_spy.assert_called_once_with("https://github.com/example/repo")
+    assert fetched["content"] == "Project README"
+
 
 async def test_web_enrich_news_items_and_download_images() -> None:
     web = WebIntegration(tavily_api_key="")

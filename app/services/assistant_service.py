@@ -40,6 +40,20 @@ _TOOL_VALIDATION_MARKERS = (
     "did not call",
 )
 
+_INTERNAL_MARKUP_RE = re.compile(
+    r"<(?:think|tool_call)>[\s\S]*?(?:</(?:think|tool_call)>|$)",
+    re.IGNORECASE,
+)
+
+
+def _strip_model_markup(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = _INTERNAL_MARKUP_RE.sub("", text)
+    return re.sub(
+        r"</?(?:think|tool_call|function|parameter)[^>]*>", "", cleaned
+    ).strip()
+
 
 def _parse_router_decision(
     raw_text: str,
@@ -306,19 +320,26 @@ class AssistantService:
         if not history or self._history_max_chars <= 0:
             return []
 
-        selected: list[dict[str, str]] = []
+        raw_entries: list[dict[str, str]] = []
         total_chars = 0
         for item in reversed(history):
             if item.role not in {"user", "assistant"} or not item.content:
                 continue
-            item_len = len(item.content)
+            item_content = (
+                _strip_model_markup(item.content)
+                if item.role == "assistant"
+                else item.content
+            )
+            if not item_content:
+                continue
+            item_len = len(item_content)
             if total_chars + item_len > self._history_max_chars:
                 break
-            selected.append({"role": item.role, "content": item.content})
+            raw_entries.append({"role": item.role, "content": item_content})
             total_chars += item_len
 
-        selected.reverse()
-        return selected
+        raw_entries.reverse()
+        return raw_entries
 
     async def _load_recent_history(
         self,
@@ -496,6 +517,8 @@ class AssistantService:
 
         chat_temperature = 0.65 if tool_schemas is None else 0.3
         tool_calls_used = 0
+        escalated_tools = False
+        retried_without_markup = False
         for step in range(self._max_tool_iterations):
             step_tool_choice = first_step_tool_choice if step == 0 else None
             completion = await self._chat_with_tool_recovery(
@@ -506,7 +529,41 @@ class AssistantService:
                 temperature=chat_temperature if step == 0 else 0.35,
             )
             if not completion.tool_calls:
-                reply_text = (completion.content or "").strip()
+                raw_content = completion.content or ""
+                has_tool_markup = bool(
+                    re.search(r"<(?:tool_call|function=)", raw_content, re.IGNORECASE)
+                )
+                reply_text = _strip_model_markup(raw_content)
+
+                if (
+                    has_tool_markup
+                    and tool_schemas is None
+                    and not escalated_tools
+                    and self._tool_registry is not None
+                    and self._tool_registry.has_tools
+                ):
+                    escalated_tools = True
+                    tool_schemas = self._tool_registry.openai_schemas()
+                    first_step_tool_choice = "auto"
+                    chat_temperature = 0.2
+                    logger.info(
+                        "Model emitted XML tool call without active tools, retrying with full tool schemas"
+                    )
+                    continue
+
+                if has_tool_markup and not reply_text and not retried_without_markup:
+                    retried_without_markup = True
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[Техническая подсказка: не пиши теги <tool_call> в тексте. "
+                                "Вызови инструмент через API или ответь обычным текстом.]"
+                            ),
+                        }
+                    )
+                    continue
+
                 if not reply_text:
                     return AssistantReply(
                         text="Модель вернула пустой ответ.",
@@ -694,8 +751,10 @@ class AssistantService:
             'в «Авто-память» / диалоге → {"domains": [], "must_call_tool": false}.\n'
             "- Просьба сохранить/найти/изменить/удалить факт, задачу или напоминание "
             "(включая короткие ссылки на прошлый список: «удали первую», «и вторую», "
-            "«а др когда?»), погода, свежие факты, URL, точные расчёты/даты → выбери "
-            "подходящие домены и поставь must_call_tool: true.\n"
+            "«а др когда?»), погода, свежие факты, домены/ссылки (в т.ч. без https://, "
+            "вроде github.com/user/repo, просьба «проверить/добавить к той ссылке/открыть "
+            "репо» или повторить попытку: «ещё раз попробуй»), точные расчёты/даты → "
+            "выбери подходящие домены и поставь must_call_tool: true.\n"
             "- Если в «Авто-памяти» нет нужных дат/фактов, а пользователь о них "
             "спрашивает → выбери memory с must_call_tool: true.\n"
             "- Можно указать несколько доменов, если в сообщении несколько действий."

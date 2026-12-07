@@ -628,3 +628,112 @@ async def test_casual_banter_uses_livelier_temperature_and_anti_apology_prompt()
     system_prompt = llm.calls[1]["messages"][0]["content"]
     assert "рофлит" in system_prompt
     assert "search_news" in system_prompt
+
+
+async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
+    xml_reply = (
+        "<think>нужно открыть ссылку</think>\n"
+        "<tool_call>\n"
+        "<function=fetch_url>\n"
+        "<parameter=url>\n"
+        "https://github.com/example/project\n"
+        "</parameter>\n"
+        "</function>\n"
+        "</tool_call>"
+    )
+    mock_client = MagicMock()
+    mock_client.chat = MagicMock()
+    mock_client.chat.completions = MagicMock()
+    mock_client.chat.completions.create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=xml_reply, tool_calls=None)
+                )
+            ]
+        )
+    )
+
+    class _FetchArgs(BaseModel):
+        url: str = Field(description="URL")
+
+    registry = ToolRegistry()
+    seen_urls: list[str] = []
+
+    async def _fetch(ctx: ToolContext, args: _FetchArgs) -> dict[str, Any]:
+        _ = ctx
+        seen_urls.append(args.url)
+        return {"url": args.url, "content": "README проекта"}
+
+    registry.register("fetch_url", "Fetch URL", _FetchArgs, _fetch, domain="web")
+    tools = registry.openai_schemas()
+
+    oc = OpenAIClient(Settings(openai_api_key="k1"), client=mock_client)
+    parsed_completion = await oc.chat_completion(
+        [{"role": "user", "content": "Глянь проект"}],
+        tools=tools,
+    )
+    assert len(parsed_completion.tool_calls) == 1
+    assert parsed_completion.tool_calls[0].name == "fetch_url"
+    assert (
+        '"https://github.com/example/project"'
+        in parsed_completion.tool_calls[0].arguments
+    )
+    assert "<tool_call" not in (parsed_completion.content or "")
+
+    # Also test AssistantService history sanitization and router escalation when model emits XML
+    history_repo = MagicMock()
+    history_repo.get_recent_messages = AsyncMock(
+        return_value=[
+            SimpleNamespace(role="user", content="глянь"),
+            SimpleNamespace(role="assistant", content=xml_reply),
+        ]
+    )
+    history_repo.add_message = AsyncMock()
+
+    escalate_llm = _BadRequestLLMClient(
+        [
+            LLMCompletion(content='{"domains": [], "must_call_tool": false}'),
+            LLMCompletion(content=xml_reply),
+            LLMCompletion(
+                tool_calls=[
+                    ToolCallInfo(
+                        id="c1",
+                        name="fetch_url",
+                        arguments='{"url": "https://github.com/example/project"}',
+                    )
+                ],
+                raw_message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {
+                                "name": "fetch_url",
+                                "arguments": '{"url": "https://github.com/example/project"}',
+                            },
+                        }
+                    ],
+                },
+            ),
+            LLMCompletion(content="Репо выглядит солидно."),
+        ]
+    )
+    svc = AssistantService(
+        escalate_llm, tool_registry=registry, enable_intent_router=True
+    )
+    res = await svc.generate_reply(
+        "Ещё раз глянь", user_id=101, history_repo=history_repo
+    )
+    assert res.text == "Репо выглядит солидно."
+    assert seen_urls == ["https://github.com/example/project"]
+    # Poisoned historical XML turn must be stripped before reaching LLM
+    assert all(
+        "<tool_call" not in str(m.get("content", ""))
+        for call in escalate_llm.calls
+        for m in call["messages"]
+    )
+    saved_assistant = history_repo.add_message.await_args_list[-1].args[2]
+    assert "<tool_call" not in saved_assistant

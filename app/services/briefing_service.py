@@ -10,6 +10,8 @@ from datetime import UTC, datetime, time, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from openai import APIStatusError, RateLimitError
+
 from app.integrations.weather import (
     WeatherIntegration,
     _fmt_num,
@@ -202,30 +204,39 @@ class BriefingService:
         self,
         city_name: str,
         news_data: dict[str, list[dict[str, Any]]],
-    ) -> str:
+        *,
+        max_items_per_section: int = 6,
+        max_snippet_chars: int = 420,
+    ) -> tuple[str, dict[str, dict[str, Any]]]:
         sections = (
-            ("world", f"В мире ({city_name} не путать)"),
-            ("russia", "В России"),
-            ("city", city_name),
+            ("world", "w", f"В мире ({city_name} не путать)"),
+            ("russia", "r", "В России"),
+            ("city", "c", city_name),
         )
         blocks: list[str] = []
-        for key, heading in sections:
+        ref_map: dict[str, dict[str, Any]] = {}
+        for key, prefix, heading in sections:
             items = news_data.get(key) or []
             lines = [f"### {key}: {heading}"]
             if not items:
                 lines.append("(нет свежих материалов)")
             else:
-                for idx, item in enumerate(items[:10], start=1):
+                for idx, item in enumerate(items[:max_items_per_section], start=1):
+                    ref = f"{prefix}{idx}"
+                    ref_map[ref] = item
                     src = str(item.get("source") or "Источник").strip()
                     when = self._format_local_pub(str(item.get("published_at") or ""))
                     meta = f"{src}, {when}" if when else src
                     title = str(item.get("title") or "").strip()
-                    summary = str(item.get("content") or "").strip()
-                    url = str(item.get("url") or "").strip()
+                    raw_summary = str(item.get("content") or "").strip()
+                    if len(raw_summary) > max_snippet_chars:
+                        summary = f"{raw_summary[:max_snippet_chars].rstrip()}…"
+                    else:
+                        summary = raw_summary
                     detail = f" — {summary}" if summary else " (только заголовок)"
-                    lines.append(f"{idx}. [{meta}] {title}{detail} | {url}")
+                    lines.append(f"[{ref}] [{meta}] {title}{detail}")
             blocks.append("\n".join(lines))
-        return "\n\n".join(blocks)
+        return "\n\n".join(blocks), ref_map
 
     def _build_metadata_lookup(
         self,
@@ -257,53 +268,73 @@ class BriefingService:
 
         by_url, by_title = self._build_metadata_lookup(news_data)
         curated: dict[str, list[dict[str, Any]]] | None = None
+        ref_map: dict[str, dict[str, Any]] = {}
 
         if self._llm is not None:
-            raw_feed_text = self._render_llm_news_input(city_name, news_data)
             system_prompt = (
-                f"Ты редактор современной цифровой газеты Kortex Daily на {now.strftime('%d.%m.%Y')}.\n"
+                f"Ты редактор газеты Kortex Daily на {now.strftime('%d.%m.%Y')}.\n"
                 "Верни ТОЛЬКО валидный JSON вида:\n"
                 "{\n"
-                '  "world": [{"title": "...", "date": "07.12", "summary": "...", "source": "BBC", "url": "https://..."}],\n'
+                '  "world": [{"ref": "w1", "title": "...", "date": "07.12", "summary": "...", "source": "BBC"}],\n'
                 '  "russia": [...],\n'
                 '  "city": [...]\n'
                 "}\n\n"
                 "Правила:\n"
-                "- В каждом из 3 разделов (world, russia, city) отбери 3–4 самые важные, "
-                "содержательные и свежие новости строго по фактам из входных материалов.\n"
-                "- НЕ бери жёлтую прессу, рекламу, гороскопы/праздники и дубли.\n"
-                "- КРИТИЧНО: пользователь НЕ будет открывать ссылки — твоя выжимка должна "
-                "полностью раскрывать суть! Если в материале сказано, что кто-то ответил, "
-                "принял закон или ввёл график — ОБЯЗАТЕЛЬНО напиши, ЧТО ИМЕННО он ответил, "
-                "какие меры приняты или какие цифры/даты названы.\n"
-                "- НИКАКОЙ воды и клифхэнгеров вроде «прокомментировал недовольство» или "
-                "«рассказали подробности»! Если у заметки только пустой заголовок без фактов "
-                "— выбери другую новость с полным текстом.\n"
-                f"- В раздел city ({city_name}) приоритетно ставь новости именно этого города "
-                "и края (бытовые события, ЖКХ/транспорт/погода/анонсы), избегай новостей "
-                "соседних республик.\n"
-                "- Поле date: строго ДД.ММ исходной заметки. title: чёткий заголовок (4–8 слов). "
-                "summary: 2–3 конкретных предложения (~150–260 символов), БЕЗ ссылок и emoji. "
-                "source и url — точно из входного списка."
+                "- В каждом разделе (world, russia, city) отбери 3–4 самые важные и свежие "
+                "новости строго по фактам из списка (без жёлтой прессы, рекламы и дублей).\n"
+                "- Пользователь НЕ открывает ссылки: выжимка должна полностью раскрывать суть "
+                "(что именно решили/ответили, цифры, даты). БЕЗ тизеров и воды.\n"
+                f"- В city ({city_name}) ставь события этого города/края, не соседних регионов.\n"
+                "- ref: точный код (w1, r2 и т.д.); date: ДД.ММ; title: 4–8 слов; "
+                "summary: 2–3 предложения (~150–250 символов) без ссылок и emoji."
             )
-            try:
-                completion = await self._llm.chat_completion(
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": raw_feed_text},
-                    ],
-                    tools=None,
-                    temperature=0.3,
-                    response_format={"type": "json_object"},
+
+            budgets = ((6, 420), (4, 220))
+            for max_per_sec, max_chars in budgets:
+                raw_feed_text, ref_map = self._render_llm_news_input(
+                    city_name,
+                    news_data,
+                    max_items_per_section=max_per_sec,
+                    max_snippet_chars=max_chars,
                 )
-                parsed = _parse_digest_json(completion.content or "")
-                if parsed and any(parsed.values()):
-                    curated = parsed
-            except Exception:
-                logger.warning(
-                    "LLM news curation failed, falling back to RSS items",
-                    exc_info=True,
-                )
+                try:
+                    completion = await self._llm.chat_completion(
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": raw_feed_text},
+                        ],
+                        tools=None,
+                        temperature=0.3,
+                        response_format={"type": "json_object"},
+                    )
+                    parsed = _parse_digest_json(completion.content or "")
+                    if parsed and any(parsed.values()):
+                        curated = parsed
+                    break
+                except (RateLimitError, APIStatusError) as exc:
+                    if (
+                        getattr(exc, "status_code", None) == 413
+                        and (
+                            max_per_sec,
+                            max_chars,
+                        )
+                        != budgets[-1]
+                    ):
+                        logger.warning(
+                            "Briefing prompt exceeded model limit (413), retrying with compact digest"
+                        )
+                        continue
+                    logger.warning(
+                        "LLM news curation failed, falling back to RSS items",
+                        exc_info=True,
+                    )
+                    break
+                except Exception:
+                    logger.warning(
+                        "LLM news curation failed, falling back to RSS items",
+                        exc_info=True,
+                    )
+                    break
 
         if curated is None:
             curated = {
@@ -331,8 +362,19 @@ class BriefingService:
                 title = str(raw.get("title") or "").strip()
                 if not title:
                     continue
-                url = str(raw.get("url") or "").strip()
-                meta = by_url.get(url) or by_title.get(_normalize_title_key(title))
+                ref = str(raw.get("ref") or "").strip()
+                ref_item = ref_map.get(ref)
+                if ref_item is not None:
+                    ref_date = self._format_local_date(
+                        str(ref_item.get("published_at") or "")
+                    )
+                    meta: tuple[str, str] | None = (
+                        ref_date,
+                        str(ref_item.get("image_url") or "").strip(),
+                    )
+                else:
+                    url = str(raw.get("url") or "").strip()
+                    meta = by_url.get(url) or by_title.get(_normalize_title_key(title))
                 date_str = (meta[0] if meta and meta[0] else "") or str(
                     raw.get("date") or ""
                 ).strip()
