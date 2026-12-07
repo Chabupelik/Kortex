@@ -636,9 +636,10 @@ async def test_briefing_service_includes_news_and_manual_command(
 
     # 413 payload limit should trigger compact ref-based retry cleanly
     req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp_413: Any = httpx.Response(413, request=req)
     err_413 = APIStatusError(
         "Request too large",
-        response=httpx.Response(413, request=req),
+        response=resp_413,
         body=None,
     )
     compact_json = json.dumps(
