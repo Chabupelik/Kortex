@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from aiogram import Bot, types
 from aiogram.enums import ParseMode
@@ -524,6 +525,141 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
         }
     )
     assert "без осадков" in dry_brief
+
+
+async def test_weather_retries_on_503_and_falls_back_to_met_norway() -> None:
+    weather = WeatherIntegration(default_city="Moscow", timezone_name="Europe/Moscow")
+
+    geo_resp = MagicMock()
+    geo_resp.raise_for_status = MagicMock()
+    geo_resp.json.return_value = {
+        "results": [
+            {
+                "name": "Москва",
+                "country": "Россия",
+                "latitude": 55.75,
+                "longitude": 37.62,
+            }
+        ]
+    }
+
+    open_meteo_ok = MagicMock()
+    open_meteo_ok.raise_for_status = MagicMock()
+    open_meteo_ok.json.return_value = {
+        "current": {
+            "time": "2026-12-10T08:00",
+            "temperature_2m": -4.0,
+            "apparent_temperature": -8.5,
+            "wind_speed_10m": 3.5,
+            "precipitation": 0.0,
+            "weather_code": 3,
+        },
+        "hourly": {
+            "time": [],
+            "temperature_2m": [],
+            "precipitation_probability": [],
+            "weather_code": [],
+            "wind_speed_10m": [],
+        },
+        "daily": {
+            "time": ["2026-12-10"],
+            "temperature_2m_min": [-6.0],
+            "temperature_2m_max": [-2.0],
+            "precipitation_probability_max": [15],
+            "weather_code": [3],
+        },
+    }
+
+    req_503 = httpx.Request("GET", "https://api.open-meteo.com/v1/forecast")
+    http_503 = httpx.Response(503, request=req_503)
+    resp_503 = MagicMock()
+    resp_503.raise_for_status.side_effect = httpx.HTTPStatusError(
+        "Service Unavailable", request=req_503, response=http_503
+    )
+
+    met_resp = MagicMock()
+    met_resp.raise_for_status = MagicMock()
+    met_resp.json.return_value = {
+        "properties": {
+            "timeseries": [
+                {
+                    "time": "2026-12-10T05:00:00Z",
+                    "data": {
+                        "instant": {
+                            "details": {
+                                "air_temperature": -4.0,
+                                "relative_humidity": 88.0,
+                                "wind_speed": 4.5,
+                                "wind_speed_of_gust": 9.0,
+                            }
+                        },
+                        "next_1_hours": {
+                            "summary": {"symbol_code": "lightsnow_day"},
+                            "details": {"precipitation_amount": 0.4},
+                        },
+                    },
+                },
+                {
+                    "time": "2026-12-10T08:00:00Z",
+                    "data": {
+                        "instant": {
+                            "details": {
+                                "air_temperature": -3.0,
+                                "relative_humidity": 85.0,
+                                "wind_speed": 4.0,
+                            }
+                        },
+                        "next_1_hours": {
+                            "summary": {"symbol_code": "cloudy"},
+                            "details": {"precipitation_amount": 0.0},
+                        },
+                    },
+                },
+            ]
+        }
+    }
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.get = AsyncMock(
+        side_effect=[
+            geo_resp,
+            resp_503,
+            open_meteo_ok,
+            geo_resp,
+            resp_503,
+            resp_503,
+            resp_503,
+            met_resp,
+        ]
+    )
+
+    with (
+        patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client),
+        patch(
+            "app.integrations.weather.asyncio.sleep", new_callable=AsyncMock
+        ) as sleep_mock,
+    ):
+        recovered = await weather.get_weather(days=1)
+        fallback = await weather.get_weather(days=1)
+
+    assert recovered["status"] == "ok"
+    assert recovered["source"] == "open_meteo"
+    assert sleep_mock.await_count == 3
+
+    assert fallback["status"] == "ok"
+    assert fallback["source"] == "met_norway"
+    assert fallback["current"]["condition"] == "небольшой снег"
+    assert isinstance(fallback["current"]["feels_like_c"], float)
+    assert fallback["current"]["feels_like_c"] < -4.0
+    assert fallback["outfit_advice"]["text"]
+
+    brief = weather.format_brief_from_data(fallback)
+    assert "Москва" in brief
+    assert "Днём:" in brief
+    assert "Осадки:" in brief
+    assert "По часам:" in brief
+    assert "Что надеть:" in brief
 
 
 async def test_code_runner_executes_isolated_and_enforces_timeout(

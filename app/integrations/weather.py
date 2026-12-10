@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
+import math
 import re
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
@@ -13,6 +17,37 @@ _CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
 
 _GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+_MET_FORECAST_URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+_MET_HEADERS = {"User-Agent": "KortexBot/1.0 (+https://github.com/Chabupelik/Kortex)"}
+
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_RETRY_DELAYS_SECONDS = (0.7, 1.8)
+
+_MET_SYMBOL_TO_WMO: dict[str, int] = {
+    "clearsky": 0,
+    "fair": 1,
+    "partlycloudy": 2,
+    "cloudy": 3,
+    "fog": 45,
+    "lightrain": 61,
+    "rain": 63,
+    "heavyrain": 65,
+    "lightrainshowers": 80,
+    "rainshowers": 80,
+    "heavyrainshowers": 81,
+    "lightsleet": 66,
+    "sleet": 66,
+    "heavysleet": 67,
+    "lightsleetshowers": 66,
+    "sleetshowers": 66,
+    "heavysleetshowers": 67,
+    "lightsnow": 71,
+    "snow": 73,
+    "heavysnow": 75,
+    "lightsnowshowers": 85,
+    "snowshowers": 85,
+    "heavysnowshowers": 86,
+}
 
 _WMO_CODES_RU: dict[int, str] = {
     0: "ясно",
@@ -48,6 +83,63 @@ def _describe_wmo(code: Any) -> str:
     if isinstance(code, int):
         return _WMO_CODES_RU.get(code, f"код {code}")
     return "неизвестно"
+
+
+def _met_symbol_to_wmo(symbol: Any) -> int | None:
+    if not isinstance(symbol, str) or not symbol.strip():
+        return None
+    base = symbol.strip().lower()
+    for suffix in ("_day", "_night", "_polartwilight"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    if "thunder" in base:
+        return 96 if "hail" in base else 95
+    return _MET_SYMBOL_TO_WMO.get(base)
+
+
+def _apparent_temp_c(
+    temp_c: float | None,
+    humidity_pct: float | None,
+    wind_ms: float | None,
+) -> float | None:
+    if temp_c is None:
+        return None
+    rh = 60.0 if humidity_pct is None else float(humidity_pct)
+    ws = 0.0 if wind_ms is None else float(wind_ms)
+    vapor_pressure = (rh / 100.0) * 6.105 * math.exp(17.27 * temp_c / (237.7 + temp_c))
+    return round(temp_c + 0.33 * vapor_pressure - 0.70 * ws - 4.00, 1)
+
+
+async def _get_with_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict[str, Any],
+    headers: dict[str, str] | None = None,
+) -> httpx.Response:
+    max_attempts = 1 + len(_RETRY_DELAYS_SECONDS)
+    for attempt in range(max_attempts):
+        try:
+            if headers is not None:
+                resp = await client.get(url, params=params, headers=headers)
+            else:
+                resp = await client.get(url, params=params)
+            resp.raise_for_status()
+            return resp
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in _RETRYABLE_STATUS_CODES and attempt < len(
+                _RETRY_DELAYS_SECONDS
+            ):
+                await asyncio.sleep(_RETRY_DELAYS_SECONDS[attempt])
+                continue
+            raise
+        except (httpx.TimeoutException, httpx.ConnectError):
+            if attempt < len(_RETRY_DELAYS_SECONDS):
+                await asyncio.sleep(_RETRY_DELAYS_SECONDS[attempt])
+                continue
+            raise
+    raise RuntimeError("Unreachable retry loop termination")
 
 
 def _fmt_num(val: Any) -> str:
@@ -286,7 +378,8 @@ class WeatherIntegration:
         forecast_days = max(1, min(days, 7))
 
         async with httpx.AsyncClient(timeout=12.0) as client:
-            geo_resp = await client.get(
+            geo_resp = await _get_with_retry(
+                client,
                 _GEOCODING_URL,
                 params={
                     "name": target_city,
@@ -295,7 +388,6 @@ class WeatherIntegration:
                     "format": "json",
                 },
             )
-            geo_resp.raise_for_status()
             geo_data = geo_resp.json()
 
             locations = geo_data.get("results") or []
@@ -303,31 +395,53 @@ class WeatherIntegration:
                 return {"status": "not_found", "city": target_city}
 
             loc = locations[0]
-            weather_resp = await client.get(
-                _FORECAST_URL,
-                params={
-                    "latitude": loc["latitude"],
-                    "longitude": loc["longitude"],
-                    "current": (
-                        "temperature_2m,apparent_temperature,relative_humidity_2m,"
-                        "precipitation,weather_code,wind_speed_10m,wind_gusts_10m"
-                    ),
-                    "hourly": (
-                        "temperature_2m,precipitation_probability,precipitation,"
-                        "weather_code,wind_speed_10m"
-                    ),
-                    "daily": (
-                        "weather_code,temperature_2m_max,temperature_2m_min,"
-                        "precipitation_sum,precipitation_probability_max,"
-                        "wind_speed_10m_max"
-                    ),
-                    "wind_speed_unit": "ms",
-                    "timezone": self._timezone_name,
-                    "forecast_days": forecast_days,
-                },
-            )
-            weather_resp.raise_for_status()
-            data = weather_resp.json()
+            raw_loc_name = str(loc.get("name") or target_city).strip(" \t\r\n'’\"")
+            if _CYRILLIC_RE.search(target_city) and not _CYRILLIC_RE.search(
+                raw_loc_name
+            ):
+                display_city = target_city
+            else:
+                display_city = raw_loc_name or target_city
+
+            try:
+                weather_resp = await _get_with_retry(
+                    client,
+                    _FORECAST_URL,
+                    params={
+                        "latitude": loc["latitude"],
+                        "longitude": loc["longitude"],
+                        "current": (
+                            "temperature_2m,apparent_temperature,relative_humidity_2m,"
+                            "precipitation,weather_code,wind_speed_10m,wind_gusts_10m"
+                        ),
+                        "hourly": (
+                            "temperature_2m,precipitation_probability,precipitation,"
+                            "weather_code,wind_speed_10m"
+                        ),
+                        "daily": (
+                            "weather_code,temperature_2m_max,temperature_2m_min,"
+                            "precipitation_sum,precipitation_probability_max,"
+                            "wind_speed_10m_max"
+                        ),
+                        "wind_speed_unit": "ms",
+                        "timezone": self._timezone_name,
+                        "forecast_days": forecast_days,
+                    },
+                )
+                data = weather_resp.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning(
+                    "Open-Meteo forecast failed (%s), falling back to MET Norway",
+                    exc,
+                )
+                return await self._fetch_met_norway_fallback(
+                    client,
+                    lat=float(loc["latitude"]),
+                    lon=float(loc["longitude"]),
+                    display_city=display_city,
+                    country=str(loc.get("country", "")),
+                    forecast_days=forecast_days,
+                )
 
         current = data.get("current", {})
         daily = data.get("daily", {})
@@ -392,16 +506,12 @@ class WeatherIntegration:
                 }
             )
 
-        raw_loc_name = str(loc.get("name") or target_city).strip(" \t\r\n'’\"")
-        if _CYRILLIC_RE.search(target_city) and not _CYRILLIC_RE.search(raw_loc_name):
-            display_city = target_city
-        else:
-            display_city = raw_loc_name or target_city
         cur_code = current.get("weather_code")
         result_data: dict[str, Any] = {
             "status": "ok",
             "city": display_city,
             "country": loc.get("country", ""),
+            "source": "open_meteo",
             "current": {
                 "temp_c": current.get("temperature_2m"),
                 "feels_like_c": current.get("apparent_temperature"),
@@ -410,6 +520,181 @@ class WeatherIntegration:
                 "wind_gusts_ms": current.get("wind_gusts_10m"),
                 "precipitation_mm": current.get("precipitation"),
                 "weather_code": cur_code if isinstance(cur_code, int) else None,
+                "condition": _describe_wmo(cur_code),
+            },
+            "hourly_next_24h": hourly_forecast,
+            "daily": forecast,
+        }
+        outfit_tag, outfit_text = build_outfit_advice(result_data)
+        result_data["outfit_advice"] = {"tag": outfit_tag, "text": outfit_text}
+        return result_data
+
+    async def _fetch_met_norway_fallback(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        lat: float,
+        lon: float,
+        display_city: str,
+        country: str,
+        forecast_days: int,
+    ) -> dict[str, Any]:
+        resp = await _get_with_retry(
+            client,
+            _MET_FORECAST_URL,
+            params={"lat": round(lat, 4), "lon": round(lon, 4)},
+            headers=_MET_HEADERS,
+        )
+        payload = resp.json()
+        raw_series = (payload.get("properties") or {}).get("timeseries") or []
+        if not raw_series:
+            raise ValueError("MET Norway returned empty timeseries")
+
+        tz: tzinfo
+        try:
+            tz = ZoneInfo(self._timezone_name)
+        except ZoneInfoNotFoundError:
+            tz = UTC
+
+        parsed: list[tuple[datetime, dict[str, Any]]] = []
+        for entry in raw_series:
+            raw_time = str(entry.get("time") or "").strip()
+            if not raw_time:
+                continue
+            iso = f"{raw_time[:-1]}+00:00" if raw_time.endswith("Z") else raw_time
+            try:
+                dt = datetime.fromisoformat(iso)
+            except ValueError:
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            parsed.append((dt.astimezone(tz), entry.get("data") or {}))
+
+        if not parsed:
+            raise ValueError("MET Norway returned no valid timestamps")
+
+        t0, cur_data = parsed[0]
+        cur_details = (cur_data.get("instant") or {}).get("details") or {}
+        cur_next = cur_data.get("next_1_hours") or cur_data.get("next_6_hours") or {}
+        cur_sym = (cur_next.get("summary") or {}).get("symbol_code")
+        cur_code = _met_symbol_to_wmo(cur_sym)
+        cur_precip = (cur_next.get("details") or {}).get("precipitation_amount")
+        temp_c = cur_details.get("air_temperature")
+        humidity_pct = cur_details.get("relative_humidity")
+        wind_ms = cur_details.get("wind_speed")
+        gusts_ms = cur_details.get("wind_speed_of_gust")
+        feels_like_c = _apparent_temp_c(
+            float(temp_c) if isinstance(temp_c, int | float) else None,
+            float(humidity_pct) if isinstance(humidity_pct, int | float) else None,
+            float(wind_ms) if isinstance(wind_ms, int | float) else None,
+        )
+
+        hourly_forecast: list[dict[str, Any]] = []
+        seen_times: set[datetime] = set()
+        max_horizon = t0 + timedelta(hours=24, minutes=30)
+        for step in range(8):
+            target_dt = t0 + timedelta(hours=3 * step)
+            match_entry = next(
+                (
+                    (dt, d)
+                    for dt, d in parsed
+                    if dt >= target_dt and dt <= max_horizon and dt not in seen_times
+                ),
+                None,
+            )
+            if match_entry is None:
+                continue
+            s_dt, s_data = match_entry
+            seen_times.add(s_dt)
+            s_details = (s_data.get("instant") or {}).get("details") or {}
+            s_next = s_data.get("next_1_hours") or s_data.get("next_6_hours") or {}
+            s_code = _met_symbol_to_wmo(
+                (s_next.get("summary") or {}).get("symbol_code")
+            )
+            s_precip = (s_next.get("details") or {}).get("precipitation_amount")
+            hourly_forecast.append(
+                {
+                    "time": s_dt.strftime("%H:%M"),
+                    "temp_c": s_details.get("air_temperature"),
+                    "precip_prob_pct": None,
+                    "precipitation_mm": s_precip,
+                    "wind_ms": s_details.get("wind_speed"),
+                    "weather_code": s_code,
+                    "condition": _describe_wmo(s_code),
+                }
+            )
+
+        by_day: dict[str, list[dict[str, Any]]] = {}
+        for dt, d_data in parsed:
+            day_key = dt.date().isoformat()
+            if day_key not in by_day and len(by_day) >= forecast_days:
+                continue
+            by_day.setdefault(day_key, []).append(d_data)
+
+        forecast: list[dict[str, Any]] = []
+        for day_str, entries in by_day.items():
+            temps: list[float] = []
+            winds: list[float] = []
+            precip_1h: list[float] = []
+            precip_6h: list[float] = []
+            codes: list[int] = []
+            for e in entries:
+                det = (e.get("instant") or {}).get("details") or {}
+                if isinstance(det.get("air_temperature"), int | float):
+                    temps.append(float(det["air_temperature"]))
+                if isinstance(det.get("wind_speed"), int | float):
+                    winds.append(float(det["wind_speed"]))
+                n1 = e.get("next_1_hours")
+                n6 = e.get("next_6_hours")
+                nb = n1 or n6 or {}
+                c = _met_symbol_to_wmo((nb.get("summary") or {}).get("symbol_code"))
+                if c is not None:
+                    codes.append(c)
+                if isinstance(n1, dict):
+                    p1 = (n1.get("details") or {}).get("precipitation_amount")
+                    if isinstance(p1, int | float):
+                        precip_1h.append(float(p1))
+                elif isinstance(n6, dict):
+                    p6 = (n6.get("details") or {}).get("precipitation_amount")
+                    if isinstance(p6, int | float):
+                        precip_6h.append(float(p6))
+
+            precip_total: float | None = None
+            if precip_1h:
+                precip_total = round(sum(precip_1h), 1)
+            elif precip_6h:
+                precip_total = round(sum(precip_6h), 1)
+
+            day_code: int | None = next((c for c in codes if 51 <= c <= 99), None)
+            if day_code is None and codes:
+                day_code = codes[0]
+
+            forecast.append(
+                {
+                    "date": day_str,
+                    "temp_min_c": min(temps) if temps else None,
+                    "temp_max_c": max(temps) if temps else None,
+                    "precip_prob_pct": None,
+                    "precipitation_sum_mm": precip_total,
+                    "wind_max_ms": max(winds) if winds else None,
+                    "weather_code": day_code,
+                    "condition": _describe_wmo(day_code),
+                }
+            )
+
+        result_data: dict[str, Any] = {
+            "status": "ok",
+            "city": display_city,
+            "country": country,
+            "source": "met_norway",
+            "current": {
+                "temp_c": temp_c,
+                "feels_like_c": feels_like_c,
+                "humidity_pct": humidity_pct,
+                "wind_ms": wind_ms,
+                "wind_gusts_ms": gusts_ms,
+                "precipitation_mm": cur_precip,
+                "weather_code": cur_code,
                 "condition": _describe_wmo(cur_code),
             },
             "hourly_next_24h": hourly_forecast,
