@@ -62,7 +62,7 @@
 * **Auto-RAG:** перед вызовом LLM для запроса длиной от 4 символов выбираются до 5 записей с `min_score = 0.81` (лимит блока `1000` символов) вместе с их `#id`, чтобы модель могла сразу ссылаться на запись при правке или удалении.
 * **Управление памятью:** `save_memory`, `search_memory`, `update_memory` (обновляет текст и пересчитывает эмбеддинг в `pgvector`) и `delete_memory`.
 
-### Доменный Intent Router и инструменты (12 тулов)
+### Доменный Intent Router и инструменты (13 тулов)
 Для текстовых, голосовых и документных запросов (без вложенных изображений) при `INTENT_ROUTER_ENABLED=True` сначала выполняется лёгкий JSON-шаг маршрутизации (`_route_intent`, `temperature=0.0`, `response_format={"type": "json_object"}`) по последним 4 сообщениям, состоянию Auto-RAG и превью вложений:
 * Если достаточно обычного ответа или данные уже есть в контексте (`domains: []`), основной вызов идёт **без JSON-схем инструментов**.
 * Если нужны инструменты и `must_call_tool: true`, модель на шаге 0 получает **только схемы выбранных доменов** и **`tool_choice="required"`** (на шагах `>= 1` возвращается `"auto"` для формирования финального ответа).
@@ -71,6 +71,7 @@
 | Домен | Инструменты | Назначение |
 |---|---|---|
 | `memory` | `save_memory`, `search_memory`, `update_memory`, `delete_memory` | Сохранение, гибридный поиск, обновление с перевекторизацией и удаление фактов |
+| `notes` | `manage_notes` | Структурированные заметки/идеи: краткий заголовок (составляется ИИ) + подробное описание, поиск по тексту/категории |
 | `tasks` | `manage_tasks` | Добавление, список (`pending`/`done`/`all`), закрытие и удаление задач |
 | `reminders` | `set_reminder`, `manage_reminders` | Одноразовые (`delay_minutes`, `run_at`), cron-напоминания (`repeat_cron`), список и отмена |
 | `web` | `web_search`, `search_news`, `fetch_url`, `get_weather` | Поиск (`Tavily` → `DuckDuckGo`), свежие новости (`Google News RSS` / `Tavily` / `ddgs.news`), чтение URL (`trafilatura`), погода (`Open-Meteo`) |
@@ -96,6 +97,7 @@
 ### Команды бота
 При старте регистрируются в меню Telegram (`bot.set_my_commands`):
 * `/briefing` — ручной запуск утреннего брифинга (погода, планы, свежие новости по миру, РФ и `DEFAULT_CITY`)
+* `/notes` — список сохранённых заметок и идей (`/notes #id` или `/notes запрос` для поиска)
 * `/tasks` — список открытых задач (`#id`, проект, дедлайн в локальной таймзоне)
 * `/reminders` — список активных напоминаний (`#id`, локальное время, cron)
 * `/clear` — очистка истории `chat_messages` и сброс буфера пересланных сообщений
@@ -129,14 +131,14 @@
 │   ├── integrations/    # OpenAIClient (failover ключей), WebIntegration, WeatherIntegration
 │   ├── keyboards/       # Inline-кнопки для пачек пересланных сообщений
 │   ├── middlewares/     # AccessMiddleware (allowlist) и TypingMiddleware
-│   ├── models/          # SQLAlchemy-модели (ChatMessage, Memory, Task, Reminder)
+│   ├── models/          # SQLAlchemy-модели (ChatMessage, Memory, Note, Task, Reminder)
 │   ├── repositories/    # Доступ к БД + гибридный поиск (PostgreSQL FTS+Vector / SQLite fallback)
-│   ├── routers/         # Хендлеры команд (/start, /briefing, /tasks, /reminders, /clear), чата и callback
+│   ├── routers/         # Хендлеры команд (/start, /briefing, /notes, /tasks, /reminders, /clear), чата и callback
 │   ├── schemas/         # DTO и схемы ответа ассистента
-│   ├── services/        # AssistantService (+ Intent Router), Briefing/NewspaperRenderer/Memory/Task/Reminder/Scheduler/Sandbox/ForwardBuffer
-│   ├── tools/           # ToolRegistry и регистрация 12 инструментов по 5 доменам
+│   ├── services/        # AssistantService (+ Intent Router), Briefing/NewspaperRenderer/Memory/Note/Task/Reminder/Scheduler/Sandbox/ForwardBuffer
+│   ├── tools/           # ToolRegistry и регистрация 13 инструментов по 6 доменам
 │   └── utils/           # Парсеры документов, Markdown -> Telegram HTML, конвертация таймзон
-├── migrations/          # Миграции Alembic (0001_initial_schema)
+├── migrations/          # Миграции Alembic (0001_initial_schema, 0002_add_notes_table)
 ├── tests/               # Модульные и интеграционные тесты (моки + SQLite + проверка SQL)
 ├── .github/workflows/   # CI/CD: ruff + mypy + pytest → Docker build → SSH деплой → уведомление в TG
 ├── docker-compose.yml   # Сервисы db (pgvector/pg16) и bot

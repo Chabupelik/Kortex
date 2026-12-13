@@ -82,7 +82,10 @@ def register_task_tools(
 
     registry.register(
         name="manage_tasks",
-        description="Add, list, complete, or delete tasks.",
+        description=(
+            "Add, list, complete, or delete actionable to-do tasks (things to do/finish). "
+            "Do NOT use for ideas or notes."
+        ),
         args_schema=ManageTasksArgs,
         handler=_manage_tasks,
         domain="tasks",

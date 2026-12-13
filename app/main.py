@@ -25,6 +25,7 @@ from app.services.briefing_service import BriefingService
 from app.services.code_runner_service import CodeRunnerService
 from app.services.forward_buffer_service import ForwardBufferService
 from app.services.memory_service import MemoryService
+from app.services.note_service import NoteService
 from app.services.reminder_service import ReminderService
 from app.services.scheduler_service import SchedulerService
 from app.services.task_service import TaskService
@@ -32,6 +33,7 @@ from app.tools import (
     ToolRegistry,
     register_code_tools,
     register_memory_tools,
+    register_note_tools,
     register_reminder_tools,
     register_task_tools,
     register_web_tools,
@@ -56,6 +58,7 @@ def create_container(
     )
 
     memory_service = MemoryService(session_maker=maker, embedder=embedding_service)
+    note_service = NoteService(session_maker=maker, timezone_name=cfg.timezone)
     task_service = TaskService(session_maker=maker, timezone_name=cfg.timezone)
     reminder_service = ReminderService(session_maker=maker, timezone_name=cfg.timezone)
     web_integration = WebIntegration(
@@ -70,6 +73,7 @@ def create_container(
 
     tool_registry = ToolRegistry(max_result_chars=cfg.tool_result_max_chars)
     register_memory_tools(tool_registry, memory_service)
+    register_note_tools(tool_registry, note_service)
     register_task_tools(tool_registry, task_service)
     register_reminder_tools(tool_registry, reminder_service)
     register_web_tools(tool_registry, web_integration, weather_integration)
@@ -102,6 +106,7 @@ def create_container(
         "settings": cfg,
         "openai_client": llm_client,
         "memory_service": memory_service,
+        "note_service": note_service,
         "task_service": task_service,
         "reminder_service": reminder_service,
         "web_integration": web_integration,
@@ -183,6 +188,7 @@ async def main() -> None:
                 BotCommand(
                     command="briefing", description="Брифинг: погода, планы и новости"
                 ),
+                BotCommand(command="notes", description="Заметки и идеи"),
                 BotCommand(command="reminders", description="Активные напоминания"),
                 BotCommand(command="tasks", description="Открытые задачи"),
                 BotCommand(command="clear", description="Очистить контекст диалога"),

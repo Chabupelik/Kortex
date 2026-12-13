@@ -25,6 +25,7 @@ from app.models import Base
 from app.repositories.memory_repo import MemoryRepository
 from app.routers.common import (
     briefing_command,
+    notes_command,
     reminders_command,
     tasks_command,
 )
@@ -32,6 +33,7 @@ from app.schemas.assistant import LLMCompletion, ToolCallInfo
 from app.services.assistant_service import AssistantService
 from app.services.briefing_service import BriefingService
 from app.services.memory_service import MemoryService
+from app.services.note_service import NoteService
 from app.services.reminder_service import ReminderService
 from app.services.scheduler_service import SchedulerService
 from app.services.task_service import TaskService
@@ -39,6 +41,7 @@ from app.tools import (
     ToolContext,
     ToolRegistry,
     register_memory_tools,
+    register_note_tools,
     register_reminder_tools,
     register_task_tools,
 )
@@ -768,3 +771,127 @@ async def test_briefing_service_includes_news_and_manual_command(
     assert "[w1]" in first_prompt
     assert "%D1%81" not in first_prompt
     assert curated_retry["world"][0]["image_url"] == "https://example.com/w1.jpg"
+
+
+async def test_notes_service_tool_and_command(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    note_svc = NoteService(stage3_session_maker, timezone_name="Europe/Moscow")
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    registry = ToolRegistry()
+    register_note_tools(registry, note_svc)
+    register_task_tools(registry, task_svc)
+
+    # Verify domain separation in tool schemas
+    note_schemas = registry.openai_schemas(domains=["notes"])
+    assert [s["function"]["name"] for s in note_schemas] == ["manage_notes"]
+    assert "NOT actionable to-do tasks" in note_schemas[0]["function"]["description"]
+
+    created_raw = await registry.execute(
+        "manage_notes",
+        json.dumps(
+            {
+                "action": "add",
+                "title": "Privacy-first счётчик уникальных визитов",
+                "content": (
+                    "Считать HMAC-SHA256(daily_salt, ip + user_agent) и класть в "
+                    "Redis HyperLogLog (PFADD) с TTL 24 часа без сохранения IP."
+                ),
+                "category": "идея",
+            },
+            ensure_ascii=False,
+        ),
+        ToolContext(user_id=101),
+    )
+    created = json.loads(created_raw)
+    assert created["status"] == "created"
+    note_id = created["id"]
+    assert created["title"] == "Privacy-first счётчик уникальных визитов"
+
+    # Prompt & router disambiguation between notes and tasks
+    disambig_llm = MagicMock()
+    disambig_llm.chat_completion = AsyncMock(
+        side_effect=[
+            LLMCompletion(content='{"domains": ["notes"], "must_call_tool": true}'),
+            LLMCompletion(content="Записал заметку."),
+        ]
+    )
+    assistant = AssistantService(
+        llm_client=disambig_llm,
+        tool_registry=registry,
+        enable_intent_router=True,
+    )
+    await assistant.generate_reply("запиши эту идею", user_id=101)
+    router_prompt = disambig_llm.chat_completion.await_args_list[0].kwargs["messages"][
+        0
+    ]["content"]
+    main_prompt = disambig_llm.chat_completion.await_args_list[1].kwargs["messages"][0][
+        "content"
+    ]
+    assert "выбери notes (НЕ tasks!)" in router_prompt
+    assert "НЕ ПУТАЙ" in main_prompt
+    assert "manage_notes" in main_prompt
+
+    # Search, get, update via manage_notes tool
+    search_res = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps({"action": "list", "query": "HyperLogLog"}),
+            ToolContext(user_id=101),
+        )
+    )
+    assert len(search_res["notes"]) == 1
+    assert search_res["notes"][0]["id"] == note_id
+
+    updated_res = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps(
+                {
+                    "action": "update",
+                    "note_id": note_id,
+                    "category": "бэкенд",
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert updated_res["status"] == "updated"
+    assert updated_res["category"] == "бэкенд"
+
+    # Verify /notes command formatting, #id lookup, search, and empty state
+    msg = MagicMock(spec=types.Message)
+    msg.from_user = SimpleNamespace(id=101)
+    msg.answer = AsyncMock()
+    msg.text = "/notes"
+    await notes_command(msg, note_svc)
+    list_text = msg.answer.await_args.args[0]
+    assert "Privacy-first счётчик уникальных визитов" in list_text
+    assert f"#{note_id}" in list_text
+    assert "бэкенд" in list_text
+    assert "HMAC-SHA256" in list_text
+
+    msg.answer.reset_mock()
+    msg.text = f"/notes #{note_id}"
+    await notes_command(msg, note_svc)
+    assert "Privacy-first счётчик уникальных визитов" in msg.answer.await_args.args[0]
+
+    msg.answer.reset_mock()
+    msg.text = "/notes несуществующийзапрос"
+    await notes_command(msg, note_svc)
+    assert "не найдено" in msg.answer.await_args.args[0]
+
+    deleted_res = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps({"action": "delete", "note_id": note_id}),
+            ToolContext(user_id=101),
+        )
+    )
+    assert deleted_res["status"] == "deleted"
+
+    msg.answer.reset_mock()
+    msg.text = "/notes"
+    await notes_command(msg, note_svc)
+    assert "пока нет" in msg.answer.await_args.args[0]

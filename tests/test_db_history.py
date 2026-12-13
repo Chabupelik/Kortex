@@ -63,7 +63,7 @@ async def db_session_maker() -> AsyncGenerator[async_sessionmaker[AsyncSession],
 
 
 def test_metadata_registers_all_core_tables() -> None:
-    assert {"chat_messages", "memories", "tasks", "reminders"}.issubset(
+    assert {"chat_messages", "memories", "notes", "tasks", "reminders"}.issubset(
         Base.metadata.tables.keys()
     )
 

@@ -108,7 +108,11 @@ def register_memory_tools(
 
     registry.register(
         name="save_memory",
-        description="Save new personal fact, habit, setup, or project note.",
+        description=(
+            "Save short long-term personal facts about the user (profile, age, "
+            "birthday, habits, projects). For ideas, snippets, or longer notes use "
+            "manage_notes."
+        ),
         args_schema=SaveMemoryArgs,
         handler=_save_memory,
         domain="memory",
