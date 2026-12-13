@@ -50,14 +50,18 @@ def _format_sender_name(user: types.User) -> str:
 
 def _format_chat_label(chat: types.Chat) -> str:
     full = (getattr(chat, "full_name", "") or "").strip()
-    if full:
-        return full
     title = (getattr(chat, "title", "") or "").strip()
-    if title:
-        return title
-    username = getattr(chat, "username", None)
+    username = (getattr(chat, "username", None) or "").strip().lstrip("@")
+    name = full or title
+    if name and username:
+        return f"{name} (@{username})"
+    if name:
+        return name
     if username:
         return f"@{username}"
+    chat_id = getattr(chat, "id", None)
+    if isinstance(chat_id, int):
+        return f"chat_{chat_id}"
     return ""
 
 
