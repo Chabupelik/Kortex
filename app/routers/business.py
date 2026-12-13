@@ -117,6 +117,18 @@ def _describe_message_for_buffer(message: types.Message) -> str:
     return text or media_tag or "[Сообщение без текста]"
 
 
+def _connection_can_reply(conn: types.BusinessConnection) -> bool:
+    rights = getattr(conn, "rights", None)
+    if rights is not None:
+        can_reply_right = getattr(rights, "can_reply", None)
+        if isinstance(can_reply_right, bool):
+            return can_reply_right
+    can_reply_legacy = getattr(conn, "can_reply", None)
+    if isinstance(can_reply_legacy, bool):
+        return can_reply_legacy
+    return True
+
+
 async def _authorize_connection(
     message: types.Message,
     business_buffer: BusinessBufferService,
@@ -150,15 +162,16 @@ async def _authorize_connection(
         )
         return None
 
+    can_reply = _connection_can_reply(conn)
     business_buffer.register_connection(
         conn_id,
         conn.user.id,
         enabled=conn.is_enabled,
-        can_reply=conn.can_reply,
+        can_reply=can_reply,
     )
     if not conn.is_enabled:
         return None
-    return conn.user.id, conn.can_reply
+    return conn.user.id, can_reply
 
 
 async def _resolve_bot_username(bot: Bot) -> str | None:
@@ -212,18 +225,19 @@ async def handle_business_connection(
         )
         return
 
+    can_reply = _connection_can_reply(event)
     business_buffer.register_connection(
         event.id,
         event.user.id,
         enabled=event.is_enabled,
-        can_reply=event.can_reply,
+        can_reply=can_reply,
     )
     logger.info(
         "Business connection %s updated: owner_id=%s enabled=%s can_reply=%s",
         event.id,
         event.user.id,
         event.is_enabled,
-        event.can_reply,
+        can_reply,
     )
 
 
