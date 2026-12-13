@@ -134,3 +134,9 @@ class ReminderService:
             else:
                 await repo.mark_sent(reminder.id)
             await session.commit()
+
+    async def deactivate_reminder(self, reminder_id: int) -> None:
+        async with self._session_maker() as session:
+            repo = ReminderRepository(session)
+            await repo.mark_sent(reminder_id)
+            await session.commit()

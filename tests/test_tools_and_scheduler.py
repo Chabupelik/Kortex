@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from aiogram import Bot, types
+from aiogram.exceptions import TelegramForbiddenError
+from aiogram.methods import SendMessage
 from openai import APIStatusError
 from PIL import Image
 from pydantic import BaseModel, Field
@@ -403,6 +405,77 @@ async def test_scheduler_due_oneoff_cron_and_morning_digest(
     digest_text = bot.send_message.await_args.kwargs["text"]
     assert "Утренний брифинг" in digest_text
     assert "Доделать RAG" in digest_text
+
+
+async def test_scheduler_stops_retrying_failed_reminders(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    reminder_svc = ReminderService(stage3_session_maker, timezone_name="Europe/Moscow")
+    bot = MagicMock(spec=Bot)
+    scheduler = SchedulerService(
+        bot=bot,
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        allowed_user_ids=[101],
+        timezone_name="Europe/Moscow",
+        max_reminder_attempts=3,
+    )
+    past = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
+
+    # 1. Permanent Telegram error deactivates even recurring cron reminders immediately
+    await reminder_svc.create_reminder(
+        101,
+        "Blocked cron",
+        run_at=past,
+        repeat_cron="30 7 * * *",
+    )
+    bot.send_message = AsyncMock(
+        side_effect=TelegramForbiddenError(
+            method=SendMessage(chat_id=101, text="x"),
+            message="Forbidden: bot was blocked by the user",
+        )
+    )
+    assert await scheduler.process_due_reminders() == 0
+    assert await scheduler.process_due_reminders() == 0
+    assert bot.send_message.await_count == 1
+    assert await reminder_svc.list_reminders(101) == []
+    assert scheduler._failed_attempts == {}
+
+    # 2. Transient errors on one-off reminder stop after max_reminder_attempts
+    await reminder_svc.create_reminder(101, "Oneoff fail", run_at=past)
+    bot.send_message = AsyncMock(side_effect=RuntimeError("network timeout"))
+    for _ in range(4):
+        assert await scheduler.process_due_reminders() == 0
+    assert bot.send_message.await_count == 3
+    assert await reminder_svc.list_reminders(101) == []
+    assert scheduler._failed_attempts == {}
+
+    # 3. Transient errors on cron reminder finalize to next scheduled run after limit
+    cron_rem = await reminder_svc.create_reminder(
+        101,
+        "Cron blip",
+        run_at=past,
+        repeat_cron="30 7 * * *",
+    )
+    bot.send_message = AsyncMock(side_effect=RuntimeError("502"))
+    for _ in range(4):
+        assert await scheduler.process_due_reminders() == 0
+    assert bot.send_message.await_count == 3
+    active_cron = await reminder_svc.list_reminders(101)
+    assert len(active_cron) == 1
+    assert active_cron[0].run_at.astimezone(UTC) > datetime.now(UTC)
+    assert scheduler._failed_attempts == {}
+    await reminder_svc.cancel_reminder(101, cron_rem.id)
+
+    # 4. Transient error followed by recovery clears attempt counter and sends
+    await reminder_svc.create_reminder(101, "Recoverable", run_at=past)
+    bot.send_message = AsyncMock(side_effect=[RuntimeError("blip"), None])
+    assert await scheduler.process_due_reminders() == 0
+    assert len(scheduler._failed_attempts) == 1
+    assert await scheduler.process_due_reminders() == 1
+    assert await reminder_svc.list_reminders(101) == []
+    assert scheduler._failed_attempts == {}
 
 
 async def test_reminder_delay_minutes_and_local_command_formatting(

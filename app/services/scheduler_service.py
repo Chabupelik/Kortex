@@ -7,6 +7,11 @@ from datetime import UTC, datetime, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNotFound,
+)
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -21,6 +26,23 @@ from app.utils.telegram import (
 )
 
 logger = logging.getLogger(__name__)
+
+_PERMANENT_BAD_REQUEST_MARKERS = (
+    "chat not found",
+    "user is deactivated",
+    "bot was blocked",
+    "chat_write_forbidden",
+    "user not found",
+)
+
+
+def _is_permanent_telegram_error(exc: Exception) -> bool:
+    if isinstance(exc, TelegramForbiddenError | TelegramNotFound):
+        return True
+    if isinstance(exc, TelegramBadRequest):
+        msg = str(exc).lower()
+        return any(marker in msg for marker in _PERMANENT_BAD_REQUEST_MARKERS)
+    return False
 
 
 class SchedulerService:
@@ -37,6 +59,7 @@ class SchedulerService:
         weather_integration: WeatherIntegration | None = None,
         briefing_service: BriefingService | None = None,
         default_city: str = "Moscow",
+        max_reminder_attempts: int = 3,
     ) -> None:
         self._bot = bot
         self._reminder_service = reminder_service
@@ -53,6 +76,8 @@ class SchedulerService:
         self._poll_seconds = max(5, poll_seconds)
         self._morning_digest_enabled = morning_digest_enabled
         self._morning_digest_cron = morning_digest_cron
+        self._max_reminder_attempts = max(1, max_reminder_attempts)
+        self._failed_attempts: dict[int, int] = {}
         self._scheduler = AsyncIOScheduler(timezone=self._tz)
 
     @staticmethod
@@ -104,14 +129,42 @@ class SchedulerService:
                     chat_id=reminder.user_id,
                     text=f"⏰ <b>Напоминание:</b>\n{html.escape(reminder.text)}",
                 )
-            except Exception:
-                logger.exception(
-                    "Failed to send reminder id=%s to user_id=%s",
-                    reminder.id,
-                    reminder.user_id,
-                )
+            except Exception as exc:
+                if _is_permanent_telegram_error(exc):
+                    self._failed_attempts.pop(reminder.id, None)
+                    logger.warning(
+                        "Permanent Telegram error sending reminder id=%s to user_id=%s (%s); deactivating reminder",
+                        reminder.id,
+                        reminder.user_id,
+                        exc,
+                    )
+                    await self._reminder_service.deactivate_reminder(reminder.id)
+                    continue
+
+                attempts = self._failed_attempts.get(reminder.id, 0) + 1
+                if attempts >= self._max_reminder_attempts:
+                    self._failed_attempts.pop(reminder.id, None)
+                    logger.error(
+                        "Failed to send reminder id=%s to user_id=%s after %d attempt(s); finalizing reminder",
+                        reminder.id,
+                        reminder.user_id,
+                        attempts,
+                        exc_info=True,
+                    )
+                    await self._reminder_service.finalize_sent(reminder, now)
+                else:
+                    self._failed_attempts[reminder.id] = attempts
+                    logger.warning(
+                        "Failed to send reminder id=%s to user_id=%s (attempt %d/%d)",
+                        reminder.id,
+                        reminder.user_id,
+                        attempts,
+                        self._max_reminder_attempts,
+                        exc_info=True,
+                    )
                 continue
 
+            self._failed_attempts.pop(reminder.id, None)
             await self._reminder_service.finalize_sent(reminder, now)
             sent_count += 1
         return sent_count
