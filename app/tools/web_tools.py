@@ -104,7 +104,7 @@ def register_web_tools(
     )
     registry.register(
         name="fetch_url",
-        description="Read text from a web URL.",
+        description="Read text from a web URL (including YouTube video metadata and subtitles).",
         args_schema=FetchUrlArgs,
         handler=_fetch_url,
         domain="web",

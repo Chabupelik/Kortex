@@ -18,7 +18,11 @@ from openpyxl import Workbook
 from PIL import Image
 
 from app.integrations.weather import WeatherIntegration, build_outfit_advice
-from app.integrations.web import WebIntegration, _validate_public_url
+from app.integrations.web import (
+    WebIntegration,
+    _validate_public_url,
+    extract_youtube_video_id,
+)
 from app.routers.chat import handle_document_message, handle_photo_message
 from app.schemas.assistant import LLMCompletion
 from app.services.assistant_service import AssistantService
@@ -919,3 +923,115 @@ async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
         with Image.open(io.BytesIO(raw_page)) as pg_img:
             assert pg_img.width == 1080
             assert pg_img.height <= 2000
+
+
+async def test_fetch_url_youtube_extracts_metadata_and_subtitles_and_oembed_fallback() -> (
+    None
+):
+    assert (
+        extract_youtube_video_id(
+            "https://youtube.com/shorts/6__v0mBSFRw?is=HJN56J-1qNL2ZxFD"
+        )
+        == "6__v0mBSFRw"
+    )
+    assert (
+        extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        == "dQw4w9WgXcQ"
+    )
+    assert (
+        extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ?t=12") == "dQw4w9WgXcQ"
+    )
+    assert (
+        extract_youtube_video_id("https://m.youtube.com/live/6__v0mBSFRw")
+        == "6__v0mBSFRw"
+    )
+    assert extract_youtube_video_id("https://example.com/shorts/6__v0mBSFRw") is None
+
+    web = WebIntegration()
+
+    # Case 1: InnerTube returns videoDetails + Russian ASR XML transcript
+    player_resp = MagicMock()
+    player_resp.status_code = 200
+    player_resp.json.return_value = {
+        "videoDetails": {
+            "title": "Тестовый Shorts",
+            "author": "TestChannel",
+            "lengthSeconds": "15",
+            "shortDescription": "Короткое описание ролика",
+        },
+        "captions": {
+            "playerCaptionsTracklistRenderer": {
+                "captionTracks": [
+                    {
+                        "languageCode": "en",
+                        "kind": "asr",
+                        "baseUrl": "https://www.youtube.com/api/timedtext?v=6__v0mBSFRw&lang=en",
+                    },
+                    {
+                        "languageCode": "ru",
+                        "kind": "asr",
+                        "baseUrl": "https://www.youtube.com/api/timedtext?v=6__v0mBSFRw&lang=ru",
+                    },
+                ]
+            }
+        },
+    }
+    caption_resp = MagicMock()
+    caption_resp.status_code = 200
+    caption_resp.text = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        "<timedtext><body>"
+        "<p>Привет &amp; добро пожаловать</p><p>Это разбор видео</p>"
+        "</body></timedtext>"
+    )
+
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(return_value=player_resp)
+    mock_client.get = AsyncMock(return_value=caption_resp)
+    mock_client_cm = MagicMock()
+    mock_client_cm.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+    with (
+        patch("app.integrations.web._validate_public_url", side_effect=lambda u: u),
+        patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client_cm),
+    ):
+        res = await web.fetch_url(
+            "https://youtube.com/shorts/6__v0mBSFRw?is=HJN56J-1qNL2ZxFD"
+        )
+
+    assert res["url"] == "https://www.youtube.com/watch?v=6__v0mBSFRw"
+    assert "YouTube видео: Тестовый Shorts" in res["content"]
+    assert "Канал: TestChannel" in res["content"]
+    assert "Длительность: 0:15" in res["content"]
+    assert "Короткое описание ролика" in res["content"]
+    assert "Субтитры (ru): Привет & добро пожаловать Это разбор видео" in res["content"]
+    called_cap_url = mock_client.get.await_args.args[0]
+    assert "lang=ru" in called_cap_url
+
+    # Case 2: InnerTube fails -> falls back to oEmbed and stops retries
+    bad_player_resp = MagicMock()
+    bad_player_resp.status_code = 403
+    oembed_resp = MagicMock()
+    oembed_resp.status_code = 200
+    oembed_resp.json.return_value = {
+        "title": "Видео без субтитров",
+        "author_name": "Creator",
+    }
+    mock_client_fb = AsyncMock()
+    mock_client_fb.post = AsyncMock(return_value=bad_player_resp)
+    mock_client_fb.get = AsyncMock(return_value=oembed_resp)
+    mock_client_fb_cm = MagicMock()
+    mock_client_fb_cm.__aenter__ = AsyncMock(return_value=mock_client_fb)
+    mock_client_fb_cm.__aexit__ = AsyncMock(return_value=False)
+
+    with (
+        patch("app.integrations.web._validate_public_url", side_effect=lambda u: u),
+        patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client_fb_cm),
+    ):
+        fb_res = await web.fetch_url("https://youtu.be/dQw4w9WgXcQ")
+
+    assert fb_res["url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert "YouTube видео: Видео без субтитров" in fb_res["content"]
+    assert "Канал: Creator" in fb_res["content"]
+    assert "НЕ пытайся повторно открывать" in fb_res["content"]

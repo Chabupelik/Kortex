@@ -937,3 +937,100 @@ async def test_vision_turn_hands_off_to_text_model_or_summarizes_on_post_tool_42
     assert "#3" in reply_b.text
     assert "Визиты без IP" in reply_b.text
     assert "уже выполнены" in reply_b.text
+
+
+async def test_assistant_expands_routed_tools_and_recovers_from_tool_choice_none_400() -> (
+    None
+):
+    class _TaskArgs(BaseModel):
+        title: str = Field(description="Task title")
+
+    class _NoteArgs(BaseModel):
+        content: str = Field(description="Note text")
+
+    registry = ToolRegistry()
+
+    async def _task_handler(ctx: ToolContext, args: _TaskArgs) -> dict[str, Any]:
+        _ = (ctx, args)
+        return {"status": "added"}
+
+    async def _note_handler(ctx: ToolContext, args: _NoteArgs) -> dict[str, Any]:
+        _ = ctx
+        return {"status": "saved", "id": 7, "title": args.content}
+
+    registry.register(
+        "manage_tasks", "Manage tasks", _TaskArgs, _task_handler, domain="tasks"
+    )
+    registry.register(
+        "manage_notes", "Manage notes", _NoteArgs, _note_handler, domain="notes"
+    )
+
+    # Case A: Router restricts to 'tasks', LLM tries registered 'manage_notes' -> expands tool_schemas cleanly
+    note_tool_call = LLMCompletion(
+        tool_calls=[
+            ToolCallInfo(
+                id="call_note",
+                name="manage_notes",
+                arguments='{"content": "Заметка про видео"}',
+            )
+        ],
+        raw_message={
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_note",
+                    "type": "function",
+                    "function": {
+                        "name": "manage_notes",
+                        "arguments": '{"content": "Заметка про видео"}',
+                    },
+                }
+            ],
+        },
+    )
+    llm_expand = _BadRequestLLMClient(
+        [
+            LLMCompletion(content='{"domains": ["tasks"], "must_call_tool": true}'),
+            _make_bad_request(
+                "Tool call validation failed: attempted to call tool 'manage_notes' which was not in request.tools"
+            ),
+            note_tool_call,
+            LLMCompletion(content="Сохранил в заметки #7."),
+        ]
+    )
+    assistant_expand = AssistantService(
+        llm_expand,
+        tool_registry=registry,
+        enable_intent_router=True,
+    )
+    reply_a = await assistant_expand.generate_reply(
+        "запиши идею в заметки", user_id=101
+    )
+    assert reply_a.text == "Сохранил в заметки #7."
+    assert reply_a.tool_calls_used == 1
+    assert {s["function"]["name"] for s in llm_expand.calls[2]["tools"]} == {
+        "manage_tasks",
+        "manage_notes",
+    }
+    assert {s["function"]["name"] for s in llm_expand.calls[3]["tools"]} == {
+        "manage_tasks",
+        "manage_notes",
+    }
+
+    # Case B: Tool validation fails twice AND fallback with tools=None triggers 'Tool choice is none' -> safe text
+    llm_tool_choice_none = _BadRequestLLMClient(
+        [
+            _make_bad_request(
+                "attempted to call tool 'unknown_tool' which was not in request.tools"
+            ),
+            _make_bad_request(
+                "attempted to call tool 'unknown_tool' which was not in request.tools"
+            ),
+            _make_bad_request("Tool choice is none, but model called a tool"),
+        ]
+    )
+    assistant_b = AssistantService(llm_tool_choice_none, tool_registry=registry)
+    reply_b = await assistant_b.generate_reply("сделай что-нибудь", user_id=101)
+    assert "Не удалось выполнить действие" in reply_b.text
+    assert llm_tool_choice_none.calls[-1]["tools"] is None

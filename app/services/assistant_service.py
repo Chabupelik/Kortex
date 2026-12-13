@@ -41,8 +41,36 @@ _TOOL_VALIDATION_MARKERS = (
     "not in request.tools",
     "failed to call a function",
     "tool_choice",
+    "tool choice is none",
+    "model called a tool",
     "did not call",
 )
+
+_MISSING_TOOL_RE = re.compile(
+    r"attempted to call tool ['\"]([a-zA-Z0-9_.-]+)['\"] which was not in request\.tools",
+    re.IGNORECASE,
+)
+
+_NO_TOOLS_FALLBACK_SUFFIX = (
+    "[Технический сбой вызова инструмента на этом ходе. "
+    "КРИТИЧЕСКИ ВАЖНО: вызов любых инструментов и функций сейчас ЗАПРЕЩЁН — "
+    "ответь ТОЛЬКО обычным текстом, без tool_calls. "
+    "НИКОГДА не говори пользователю, что «инструменты отключены» "
+    "или «нет доступа к инструментам» — если нужных данных нет "
+    "в переписке, просто попроси повторить или переформулировать запрос.]"
+)
+_SAFE_TOOL_RECOVERY_FALLBACK_TEXT = (
+    "Не удалось выполнить действие с первого раза — "
+    "попробуй повторить или переформулировать запрос."
+)
+
+
+def _extract_missing_tool_name(exc: Exception) -> str | None:
+    body = getattr(exc, "body", None)
+    text = f"{exc} {body or ''}"
+    match = _MISSING_TOOL_RE.search(text)
+    return match.group(1) if match else None
+
 
 _INTERNAL_MARKUP_RE = re.compile(
     r"<(?:think|tool_call)>[\s\S]*?(?:</(?:think|tool_call)>|$)",
@@ -1146,6 +1174,27 @@ class AssistantService:
         tool_choice: str | None = None,
         temperature: float = 0.3,
     ) -> LLMCompletion:
+        async def _fallback_plain_text() -> LLMCompletion:
+            plain_messages = _with_system_suffix(
+                _messages_without_tool_roles(messages),
+                _NO_TOOLS_FALLBACK_SUFFIX,
+            )
+            try:
+                return await self._llm.chat_completion(
+                    messages=plain_messages,
+                    tools=None,
+                    temperature=0.2,
+                    model_override=model_override,
+                )
+            except BadRequestError as exc3:
+                if not _is_tool_validation_error(exc3):
+                    raise
+                logger.warning(
+                    "LLM still attempted tool call with tools=None (%s), returning safe fallback text",
+                    exc3,
+                )
+                return LLMCompletion(content=_SAFE_TOOL_RECOVERY_FALLBACK_TEXT)
+
         try:
             return await self._llm.chat_completion(
                 messages=messages,
@@ -1155,26 +1204,59 @@ class AssistantService:
                 tool_choice=tool_choice,
             )
         except BadRequestError as exc:
-            if not tool_schemas or not _is_tool_validation_error(exc):
+            if not _is_tool_validation_error(exc):
                 raise
 
-            logger.warning(
-                "LLM tool call validation failed (%s), retrying with explicit tool list",
-                exc,
-            )
-            allowed = ", ".join(_extract_tool_names(tool_schemas))
-            retry_messages = [
-                *messages,
-                {
-                    "role": "user",
-                    "content": (
-                        f"[Техническая ошибка вызова инструмента: {exc}. "
-                        f"Выбери точное имя ТОЛЬКО из списка: {allowed} и передай "
-                        "все обязательные поля по JSON-схеме, либо ответь текстом "
-                        "без вызова инструмента.]"
-                    ),
-                },
-            ]
+            if not tool_schemas:
+                logger.warning(
+                    "LLM tool validation error with no tools enabled (%s), retrying with explicit text-only rule",
+                    exc,
+                )
+                return await _fallback_plain_text()
+
+            expanded = False
+            missing_name = _extract_missing_tool_name(exc)
+            if missing_name and self._tool_registry is not None:
+                missing_domain = self._tool_registry.domain_of(missing_name)
+                if missing_domain is not None:
+                    existing = set(_extract_tool_names(tool_schemas))
+                    extra = [
+                        schema
+                        for schema in self._tool_registry.openai_schemas(
+                            domains=[missing_domain]
+                        )
+                        if schema.get("function", {}).get("name") not in existing
+                    ]
+                    if extra:
+                        tool_schemas.extend(extra)
+                        expanded = True
+                        logger.warning(
+                            "LLM requested registered tool '%s' outside routed domains; expanding with domain '%s'",
+                            missing_name,
+                            missing_domain,
+                        )
+
+            if expanded:
+                retry_messages = messages
+            else:
+                logger.warning(
+                    "LLM tool call validation failed (%s), retrying with explicit tool list",
+                    exc,
+                )
+                allowed = ", ".join(_extract_tool_names(tool_schemas))
+                retry_messages = [
+                    *messages,
+                    {
+                        "role": "user",
+                        "content": (
+                            f"[Техническая ошибка вызова инструмента: {exc}. "
+                            f"Выбери точное имя ТОЛЬКО из списка: {allowed} и передай "
+                            "все обязательные поля по JSON-схеме, либо ответь текстом "
+                            "без вызова инструмента.]"
+                        ),
+                    },
+                ]
+
             try:
                 return await self._llm.chat_completion(
                     messages=retry_messages,
@@ -1191,20 +1273,7 @@ class AssistantService:
                     "LLM tool call validation failed twice (%s), falling back without tools",
                     exc2,
                 )
-                plain_messages = _with_system_suffix(
-                    _messages_without_tool_roles(messages),
-                    (
-                        "[Технический сбой вызова инструмента на этом ходе. "
-                        "НИКОГДА не говори пользователю, что «инструменты отключены» "
-                        "или «нет доступа к инструментам» — если нужных данных нет "
-                        "в переписке, просто попроси повторить или переформулировать запрос.]"
-                    ),
-                )
-                return await self._llm.chat_completion(
-                    messages=plain_messages,
-                    tools=None,
-                    model_override=model_override,
-                )
+                return await _fallback_plain_text()
 
     async def clear_history(
         self,

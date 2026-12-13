@@ -86,6 +86,10 @@ class ToolRegistry:
     def domains(self) -> list[str]:
         return list(dict.fromkeys(tool.domain for tool in self._tools.values()))
 
+    def domain_of(self, name: str) -> str | None:
+        tool = self._tools.get(name)
+        return tool.domain if tool is not None else None
+
     def describe_domains(self) -> dict[str, list[tuple[str, str]]]:
         grouped: dict[str, list[tuple[str, str]]] = {}
         for tool in self._tools.values():
