@@ -55,9 +55,25 @@ async def help_command(message: types.Message) -> None:
     )
 
 
+def _format_notes_count(count: int) -> str:
+    mod100 = count % 100
+    mod10 = count % 10
+    if 11 <= mod100 <= 14:
+        word = "заметок"
+    elif mod10 == 1:
+        word = "заметка"
+    elif 2 <= mod10 <= 4:
+        word = "заметки"
+    else:
+        word = "заметок"
+    return f"{count} {word}"
+
+
 def _format_note_block(note: Note, note_service: NoteService) -> str:
     local_dt = note_service.to_local(note.updated_at or note.created_at)
     meta_parts: list[str] = []
+    if note.task_id is not None:
+        meta_parts.append(f"задача #{note.task_id}")
     if note.category:
         meta_parts.append(html.escape(note.category))
     meta_parts.append(local_dt.strftime("%d.%m"))
@@ -83,6 +99,30 @@ async def notes_command(
     raw_text = (message.text or "").strip()
     parts = raw_text.split(maxsplit=1)
     arg = parts[1].strip() if len(parts) > 1 else ""
+
+    task_match = (
+        re.fullmatch(r"(?:task|задача|таска|t)\s*#?(\d+)", arg, re.IGNORECASE)
+        if arg
+        else None
+    )
+    if task_match is not None:
+        filter_task_id = int(task_match.group(1))
+        notes = await note_service.list_notes(
+            message.from_user.id,
+            task_id=filter_task_id,
+            limit=20,
+        )
+        if not notes:
+            await message.answer(
+                f"Заметок по задаче <code>#{filter_task_id}</code> пока нет."
+            )
+            return
+        blocks = [
+            f"<b>Заметки по задаче #{filter_task_id}:</b>",
+            *(_format_note_block(n, note_service) for n in notes),
+        ]
+        await answer_html_long(message, "\n\n".join(blocks))
+        return
 
     id_match = re.fullmatch(r"#?(\d+)", arg) if arg else None
     if id_match is not None:
@@ -132,6 +172,10 @@ async def tasks_command(
         await message.answer("Открытых задач нет.")
         return
 
+    note_counts = await task_service.count_notes_for_tasks(
+        message.from_user.id,
+        [task.id for task in tasks],
+    )
     lines = ["<b>Актуальные задачи:</b>"]
     for task in tasks:
         proj = f"[{html.escape(task.project)}] " if task.project else ""
@@ -139,8 +183,9 @@ async def tasks_command(
         if task.deadline:
             local_deadline = task_service.to_local(task.deadline)
             deadline = f" (до {local_deadline.strftime('%d.%m %H:%M')})"
+        count_tag = f" · 📝 {_format_notes_count(note_counts.get(task.id, 0))}"
         lines.append(
-            f"• <code>#{task.id}</code> {proj}{html.escape(task.title)}{deadline}"
+            f"• <code>#{task.id}</code> {proj}{html.escape(task.title)}{deadline}{count_tag}"
         )
     await message.answer("\n".join(lines))
 

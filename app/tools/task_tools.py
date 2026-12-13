@@ -50,6 +50,10 @@ def register_task_tools(
                 project=args.project,
                 status=args.status,
             )
+            note_counts = await task_service.count_notes_for_tasks(
+                ctx.user_id,
+                [t.id for t in tasks],
+            )
             return {
                 "status": "ok",
                 "tasks": [
@@ -58,6 +62,7 @@ def register_task_tools(
                         "title": t.title,
                         "project": t.project,
                         "status": t.status,
+                        "notes_count": note_counts.get(t.id, 0),
                         "deadline": t.deadline.isoformat() if t.deadline else None,
                     }
                     for t in tasks

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, tzinfo
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.note import Note
 from app.repositories.note_repo import NoteRepository
+from app.repositories.task_repo import TaskRepository
 from app.utils.time import resolve_timezone, to_local_datetime
 
 
@@ -27,6 +29,7 @@ class NoteService:
         title: str,
         content: str,
         category: str | None = None,
+        task_id: int | None = None,
     ) -> Note:
         clean_title = title.strip()[:200]
         clean_content = content.strip()[:4000]
@@ -39,12 +42,17 @@ class NoteService:
         )
 
         async with self._session_maker() as session:
+            if task_id is not None:
+                linked_task = await TaskRepository(session).get_task(user_id, task_id)
+                if linked_task is None:
+                    raise ValueError(f"Задача #{task_id} не найдена")
             repo = NoteRepository(session)
             note = await repo.create_note(
                 user_id=user_id,
                 title=clean_title,
                 content=clean_content,
                 category=clean_category,
+                task_id=task_id,
             )
             await session.commit()
             return note
@@ -54,6 +62,8 @@ class NoteService:
         user_id: int,
         category: str | None = None,
         query: str | None = None,
+        task_id: int | None = None,
+        unlinked_only: bool = False,
         limit: int = 20,
     ) -> list[Note]:
         async with self._session_maker() as session:
@@ -62,6 +72,8 @@ class NoteService:
                 user_id=user_id,
                 category=category,
                 query=query,
+                task_id=task_id,
+                unlinked_only=unlinked_only,
                 limit=limit,
             )
 
@@ -78,6 +90,8 @@ class NoteService:
         title: str | None = None,
         content: str | None = None,
         category: str | None = None,
+        task_id: int | None = None,
+        update_task_id: bool = False,
     ) -> Note | None:
         clean_title = (
             title.strip()[:200] if title is not None and title.strip() else None
@@ -88,6 +102,10 @@ class NoteService:
         clean_category = category.strip()[:64] if category is not None else None
 
         async with self._session_maker() as session:
+            if update_task_id and task_id is not None:
+                linked_task = await TaskRepository(session).get_task(user_id, task_id)
+                if linked_task is None:
+                    raise ValueError(f"Задача #{task_id} не найдена")
             repo = NoteRepository(session)
             note = await repo.update_note(
                 user_id=user_id,
@@ -95,9 +113,22 @@ class NoteService:
                 title=clean_title,
                 content=clean_content,
                 category=clean_category,
+                task_id=task_id,
+                update_task_id=update_task_id,
             )
             await session.commit()
             return note
+
+    async def count_notes_by_task_ids(
+        self,
+        user_id: int,
+        task_ids: Sequence[int],
+    ) -> dict[int, int]:
+        if not task_ids:
+            return {}
+        async with self._session_maker() as session:
+            repo = NoteRepository(session)
+            return await repo.count_notes_by_task_ids(user_id, task_ids)
 
     async def delete_note(self, user_id: int, note_id: int) -> bool:
         async with self._session_maker() as session:

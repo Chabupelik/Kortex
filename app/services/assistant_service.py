@@ -420,7 +420,7 @@ class AssistantService:
             ),
             (
                 "Заметки (manage_notes) vs Задачи (manage_tasks) — НЕ ПУТАЙ:\n"
-                '• Заметки → manage_notes(action="add", title=..., content=..., category=...): '
+                '• Заметки → manage_notes(action="add", title=..., content=..., category=..., task_id=...): '
                 "идеи, мысли, конспекты, технические решения, шпаргалки, фрагменты кода/текста "
                 "(«запиши эту идею», «сохрани заметку», «кинь в заметки», «запиши себе»). "
                 "Сам составь краткий ёмкий заголовок (title, 3–8 слов), а в content сделай "
@@ -429,14 +429,21 @@ class AssistantService:
                 "НЕ переписывай дословно сырой диалог, переписку или скриншот, если пользователь "
                 "сам не попросил «сохрани дословно». Сохраняй ключевые термины, формулы и код "
                 "в бэктиках (`...` или короткий блок ```), никогда не обрывай текст на полуслове; "
-                "при необходимости укажи category. Чтобы переделать или обновить существующую "
-                'заметку, вызывай manage_notes(action="update", note_id=...) в ОДИН шаг '
-                "вместо delete + add в два шага. В ответе покажи #id, заголовок и суть заметки.\n"
+                "при необходимости укажи category. Если заметка относится к конкретной задаче — "
+                "передай необязательный task_id (можно не привязывать, если задача не указана). "
+                "Чтобы переделать, обновить, привязать или перепривязать существующую заметку "
+                'к другой задаче, вызывай manage_notes(action="update", note_id=..., task_id=...) '
+                "(а чтобы отвязать от задачи — unlink_task=true или task_id=0) в ОДИН шаг "
+                "вместо delete + add. Для выборки заметок по конкретной задаче используй "
+                'manage_notes(action="list", task_id=...). В ответе покажи #id, заголовок, '
+                "привязанную задачу (если есть) и суть заметки.\n"
                 '• Задачи → manage_tasks(action="add"): ТОЛЬКО конкретные дела и поручения, '
                 "которые нужно выполнить и закрыть («добавь задачу», «надо сделать/починить/"
                 "купить/переписать…»). НЕ создавай задачу для идей и конспектов! "
                 'Чтобы переименовать или изменить задачу, вызывай manage_tasks(action="update", '
-                "task_id=...) — НЕ удаляй и не создавай задачу заново через delete + add.\n"
+                "task_id=...) — НЕ удаляй и не создавай задачу заново через delete + add. "
+                "В списке задач показывай #id, название и количество привязанных заметок "
+                "(notes_count, например «· заметок: 2»).\n"
                 "• Батчинг: если нужно несколько независимых действий (например, обновить задачу "
                 "и добавить заметку), вызывай оба tool в ОДНОМ шаге параллельно и не вызывай "
                 "лишний list, если #id уже есть ниже или в диалоге."
@@ -516,10 +523,19 @@ class AssistantService:
             return ""
 
         blocks: list[str] = []
-        if "tasks" in domains and self._task_service is not None:
+        if (
+            "tasks" in domains or "notes" in domains
+        ) and self._task_service is not None:
             try:
                 pending = await self._task_service.list_tasks(
                     user_id, status="pending", limit=15
+                )
+                note_counts = (
+                    await self._task_service.count_notes_for_tasks(
+                        user_id, [task.id for task in pending]
+                    )
+                    if pending
+                    else {}
                 )
             except Exception:
                 logger.warning(
@@ -532,7 +548,7 @@ class AssistantService:
                     blocks.append("Открытые задачи: пусто.")
                 else:
                     task_lines = [
-                        "Открытые задачи (для update/complete/delete сразу бери #id отсюда без лишнего list):"
+                        "Открытые задачи (для update/complete/delete и привязки заметок сразу бери #id отсюда без лишнего list):"
                     ]
                     for task in pending:
                         proj = f"[{task.project}] " if task.project else ""
@@ -541,7 +557,10 @@ class AssistantService:
                             if len(task.title) > 120
                             else task.title
                         )
-                        task_lines.append(f"• #{task.id} {proj}{title_preview}")
+                        cnt = note_counts.get(task.id, 0)
+                        task_lines.append(
+                            f"• #{task.id} {proj}{title_preview} (заметок: {cnt})"
+                        )
                     blocks.append("\n".join(task_lines))
 
         if "notes" in domains and self._note_service is not None:
@@ -560,16 +579,23 @@ class AssistantService:
                     )
                 else:
                     note_lines = [
-                        "Сохранённые заметки (заголовки — для add/update/delete по #id не вызывай list лишний раз; для чтения полного текста вызови list):"
+                        "Сохранённые заметки (заголовки — для add/update/delete/перепривязки по #id не вызывай list лишний раз; для чтения полного текста вызови list):"
                     ]
                     for note in notes:
+                        task_tag = (
+                            f"[задача #{note.task_id}] "
+                            if note.task_id is not None
+                            else ""
+                        )
                         cat = f"[{note.category}] " if note.category else ""
                         title_preview = (
                             f"{note.title[:80].rstrip()}…"
                             if len(note.title) > 80
                             else note.title
                         )
-                        note_lines.append(f"• #{note.id} {cat}{title_preview}")
+                        note_lines.append(
+                            f"• #{note.id} {task_tag}{cat}{title_preview}"
+                        )
                     blocks.append("\n".join(note_lines))
 
         return "\n".join(blocks)
@@ -1094,8 +1120,10 @@ class AssistantService:
             "вопрос уже по приложенному тексту или ответ УЖЕ есть "
             'в «Авто-память» / диалоге → {"domains": [], "must_call_tool": false}.\n'
             "- Заметки, идеи, конспекты, технические решения, шпаргалки («запиши идею», "
-            "«сохрани заметку», «кинь в заметки», «мои заметки», «удали заметку») → "
-            "выбери notes (НЕ tasks!) с must_call_tool: true.\n"
+            "«сохрани заметку», «кинь в заметки», «мои заметки», «удали заметку», "
+            "«привяжи/перепривяжи/отвяжи заметку к задаче», «заметки по задаче #17») → "
+            'выбери notes (НЕ tasks!) с must_call_tool: true (или ["tasks", "notes"], '
+            "если также просят добавить/изменить/показать задачи).\n"
             "- Конкретные дела к выполнению («добавь задачу», «надо сделать/починить/"
             "купить», «мои задачи», «закрой задачу», «переименуй/переделай задачу») → "
             "выбери tasks с must_call_tool: true.\n"

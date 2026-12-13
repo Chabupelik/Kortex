@@ -1139,3 +1139,212 @@ async def test_manage_tasks_update_preserves_id_and_updates_fields(
     assert tasks[0].title == "Сайт портфолио сделать"
     assert tasks[0].project is None
     assert tasks[0].deadline is None
+
+
+async def test_notes_task_linking_filtering_relinking_and_counts(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    note_svc = NoteService(stage3_session_maker, timezone_name="Europe/Moscow")
+    registry = ToolRegistry()
+    register_task_tools(registry, task_svc)
+    register_note_tools(registry, note_svc)
+
+    task_a = await task_svc.add_task(101, "Сделать сайт портфолио", project="Web")
+    task_b = await task_svc.add_task(101, "Настроить CI/CD")
+    foreign_task = await task_svc.add_task(202, "Чужая задача")
+
+    # Add linked note to task_a and an unlinked note
+    linked = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps(
+                {
+                    "action": "add",
+                    "title": "Счётчик визитов без IP",
+                    "content": "• HMAC-SHA256 с суточной солью",
+                    "category": "бэкенд",
+                    "task_id": task_a.id,
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert linked["status"] == "created"
+    assert linked["task_id"] == task_a.id
+    linked_note_id = linked["id"]
+
+    unlinked = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps(
+                {
+                    "action": "add",
+                    "title": "Свободная заметка",
+                    "content": "• Без привязки к задаче",
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert unlinked["status"] == "created"
+    assert unlinked["task_id"] is None
+    unlinked_note_id = unlinked["id"]
+
+    # Linking to non-existent or another user's task must fail cleanly
+    missing_link = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps(
+                {
+                    "action": "add",
+                    "title": "Ошибка",
+                    "content": "• Тест",
+                    "task_id": 999999,
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert missing_link["status"] == "error"
+
+    foreign_link = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps(
+                {
+                    "action": "add",
+                    "title": "Чужая",
+                    "content": "• Тест",
+                    "task_id": foreign_task.id,
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert foreign_link["status"] == "error"
+
+    # Filter notes by task_id and by unlinked (task_id=0)
+    filtered_a = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps({"action": "list", "task_id": task_a.id}),
+            ToolContext(user_id=101),
+        )
+    )
+    assert [n["id"] for n in filtered_a["notes"]] == [linked_note_id]
+
+    filtered_unlinked = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps({"action": "list", "task_id": 0}),
+            ToolContext(user_id=101),
+        )
+    )
+    assert [n["id"] for n in filtered_unlinked["notes"]] == [unlinked_note_id]
+
+    # manage_tasks(list) returns notes_count per task
+    tasks_payload = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps({"action": "list"}),
+            ToolContext(user_id=101),
+        )
+    )
+    counts_by_id = {t["id"]: t["notes_count"] for t in tasks_payload["tasks"]}
+    assert counts_by_id[task_a.id] == 1
+    assert counts_by_id[task_b.id] == 0
+
+    # /tasks displays pluralized notes count
+    msg = MagicMock(spec=types.Message)
+    msg.from_user = SimpleNamespace(id=101)
+    msg.answer = AsyncMock()
+    await tasks_command(msg, task_svc)
+    tasks_msg = msg.answer.await_args.args[0]
+    assert "📝 1 заметка" in tasks_msg
+    assert "📝 0 заметок" in tasks_msg
+
+    # /notes task #<id> filters by task and shows linked badge
+    msg.answer.reset_mock()
+    msg.text = f"/notes task #{task_a.id}"
+    await notes_command(msg, note_svc)
+    notes_a_msg = msg.answer.await_args.args[0]
+    assert f"Заметки по задаче #{task_a.id}" in notes_a_msg
+    assert f"задача #{task_a.id}" in notes_a_msg
+    assert "Счётчик визитов без IP" in notes_a_msg
+    assert "Свободная заметка" not in notes_a_msg
+
+    msg.answer.reset_mock()
+    msg.text = f"/notes задача {task_b.id}"
+    await notes_command(msg, note_svc)
+    assert (
+        f"Заметок по задаче <code>#{task_b.id}</code> пока нет."
+        in (msg.answer.await_args.args[0])
+    )
+
+    # Preloading domain context for ["notes"] exposes open tasks + note counts
+    assistant = AssistantService(
+        _ToolLLMClient([]),
+        task_service=task_svc,
+        note_service=note_svc,
+    )
+    domain_ctx = await assistant._load_domain_context(101, ["notes"])
+    assert f"#{task_a.id} [Web] Сделать сайт портфолио (заметок: 1)" in domain_ctx
+    assert f"#{task_b.id} Настроить CI/CD (заметок: 0)" in domain_ctx
+    assert f"#{linked_note_id} [задача #{task_a.id}] [бэкенд]" in domain_ctx
+
+    # Relink note from task_a to task_b via manage_notes(update)
+    relinked = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps(
+                {
+                    "action": "update",
+                    "note_id": linked_note_id,
+                    "task_id": task_b.id,
+                }
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert relinked["status"] == "updated"
+    assert relinked["task_id"] == task_b.id
+
+    counts_after_relink = await task_svc.count_notes_for_tasks(
+        101, [task_a.id, task_b.id]
+    )
+    assert counts_after_relink.get(task_a.id, 0) == 0
+    assert counts_after_relink.get(task_b.id, 0) == 1
+
+    # Unlink note via unlink_task=True
+    detached = json.loads(
+        await registry.execute(
+            "manage_notes",
+            json.dumps(
+                {
+                    "action": "update",
+                    "note_id": linked_note_id,
+                    "unlink_task": True,
+                }
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert detached["status"] == "updated"
+    assert detached["task_id"] is None
+    assert (await task_svc.count_notes_for_tasks(101, [task_b.id])).get(
+        task_b.id, 0
+    ) == 0
+
+    # Re-link to task_b then delete task_b -> note stays intact with task_id=None
+    await note_svc.update_note(
+        101, linked_note_id, task_id=task_b.id, update_task_id=True
+    )
+    assert await task_svc.delete_task(101, task_b.id) is True
+    surviving_note = await note_svc.get_note(101, linked_note_id)
+    assert surviving_note is not None
+    assert surviving_note.task_id is None

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, tzinfo
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.task import Task
+from app.repositories.note_repo import NoteRepository
 from app.repositories.task_repo import TaskRepository
 from app.utils.time import resolve_timezone, to_local_datetime
 
@@ -127,3 +129,15 @@ class TaskService:
             deleted = await repo.delete_task(user_id=user_id, task_id=task_id)
             await session.commit()
             return deleted
+
+    async def count_notes_for_tasks(
+        self,
+        user_id: int,
+        task_ids: Sequence[int],
+    ) -> dict[int, int]:
+        if not task_ids:
+            return {}
+        async with self._session_maker() as session:
+            return await NoteRepository(session).count_notes_by_task_ids(
+                user_id, task_ids
+            )

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
+from app.models.note import Note
 from app.models.task import Task
 from app.repositories.base import BaseRepository
 
@@ -82,7 +83,17 @@ class TaskRepository(BaseRepository[Task]):
         await self.flush()
         return task
 
+    async def get_task(self, user_id: int, task_id: int) -> Task | None:
+        stmt = select(Task).where(Task.id == task_id, Task.user_id == user_id)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def delete_task(self, user_id: int, task_id: int) -> bool:
+        await self.session.execute(
+            update(Note)
+            .where(Note.user_id == user_id, Note.task_id == task_id)
+            .values(task_id=None)
+        )
         stmt = delete(Task).where(Task.id == task_id, Task.user_id == user_id)
         result = await self.session.execute(stmt)
         return bool(getattr(result, "rowcount", 0))

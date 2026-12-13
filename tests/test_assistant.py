@@ -795,6 +795,7 @@ async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_c
             )
         ]
     )
+    stub_tasks.count_notes_for_tasks = AsyncMock(return_value={})
     stub_notes = MagicMock()
     stub_notes.list_notes = AsyncMock(return_value=[])
 
