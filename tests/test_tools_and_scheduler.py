@@ -269,10 +269,23 @@ def test_local_embedding_registers_custom_e5_model(tmp_path: Any) -> None:
     ):
         svc._get_model()
 
-    mock_add.assert_called_once()
-    assert mock_add.call_args.kwargs["model"] == "intfloat/multilingual-e5-small"
-    assert mock_add.call_args.kwargs["dim"] == 384
-    mock_init.assert_called_once()
+        mock_add.assert_called_once()
+        assert mock_add.call_args.kwargs["model"] == "intfloat/multilingual-e5-small"
+        assert mock_add.call_args.kwargs["dim"] == 384
+        assert mock_add.call_args.kwargs["model_file"] == "onnx/model_quantized.onnx"
+        assert mock_add.call_args.kwargs["sources"].hf == "Xenova/multilingual-e5-small"
+
+        mock_init.assert_called_once()
+        assert mock_init.call_args.kwargs["threads"] == 2
+        assert mock_init.call_args.kwargs["enable_cpu_mem_arena"] is False
+
+        assert svc.unload() is True
+        assert svc._model is None
+        assert svc.unload() is False
+
+        svc._get_model()
+        assert mock_init.call_count == 2
+        svc.close()
 
 
 async def test_brain_dump_tool_calling_and_commands(

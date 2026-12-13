@@ -55,6 +55,7 @@ def create_container(
         model_name=cfg.embedding_model,
         cache_dir=cfg.embedding_cache_dir,
         dim=cfg.embedding_dim,
+        idle_unload_seconds=cfg.embedding_idle_unload_seconds,
     )
 
     memory_service = MemoryService(session_maker=maker, embedder=embedding_service)
@@ -107,6 +108,7 @@ def create_container(
     return {
         "settings": cfg,
         "openai_client": llm_client,
+        "embedding_service": embedding_service,
         "memory_service": memory_service,
         "note_service": note_service,
         "task_service": task_service,
@@ -202,6 +204,8 @@ async def main() -> None:
     finally:
         scheduler.stop()
         await forward_buffer.stop()
+        if isinstance(container.get("embedding_service"), LocalEmbeddingService):
+            container["embedding_service"].close()
         if isinstance(openai_client, OpenAIClient):
             await openai_client.close()
         await engine.dispose()

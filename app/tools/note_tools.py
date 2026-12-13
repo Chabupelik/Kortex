@@ -17,9 +17,9 @@ class ManageNotesArgs(BaseModel):
     content: str | None = Field(
         default=None,
         description=(
-            "Concise distilled note body (3-6 short bullets, ~250-600 chars) preserving "
-            "key technical details/commands/code; do NOT copy raw dialogs or screenshots "
-            "verbatim unless explicitly asked (required for add)"
+            "Ultra-concise distilled note (3-5 short one-line bullets, strictly <= 650 "
+            "chars total) with key terms/code in backticks; never copy-paste full "
+            "screenshots or paragraphs verbatim (required for add)"
         ),
     )
     category: str | None = Field(

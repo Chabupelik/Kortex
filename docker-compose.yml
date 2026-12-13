@@ -23,11 +23,13 @@ services:
       dockerfile: Dockerfile
     container_name: kortex_bot
     restart: unless-stopped
+    mem_limit: 512m
     env_file: .env
     environment:
       POSTGRES_HOST: db
       EMBEDDING_CACHE_DIR: /app/data/fastembed
       FASTEMBED_CACHE_PATH: /app/data/fastembed
+      MALLOC_ARENA_MAX: "2"
       TZ: Europe/Moscow
     volumes:
       - ./data:/app/data

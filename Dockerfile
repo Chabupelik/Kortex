@@ -3,7 +3,9 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
-    FASTEMBED_CACHE_PATH=/app/data/fastembed
+    FASTEMBED_CACHE_PATH=/app/data/fastembed \
+    MALLOC_ARENA_MAX=2 \
+    OMP_NUM_THREADS=2
 
 WORKDIR /app
 

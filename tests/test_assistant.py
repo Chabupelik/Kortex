@@ -537,6 +537,12 @@ async def test_openai_client_rotates_keys_sticky_on_429_and_401() -> None:
     assert res1.content == "Ответ со 2-го ключа"
     client1.chat.completions.create.assert_awaited_once()
     client2.chat.completions.create.assert_awaited_once()
+    assert (
+        client2.chat.completions.create.await_args_list[0].kwargs[
+            "max_completion_tokens"
+        ]
+        == 4096
+    )
 
     res2 = await oc.chat_completion([{"role": "user", "content": "Ещё раз"}])
     assert res2.content == "Ответ с 3-го ключа"

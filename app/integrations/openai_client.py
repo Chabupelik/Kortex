@@ -256,6 +256,7 @@ class OpenAIClient:
             "model": model_override or self._chat_model,
             "messages": messages,
             "temperature": temperature,
+            "max_completion_tokens": 4096,
         }
         if tools:
             kwargs["tools"] = tools
@@ -266,7 +267,13 @@ class OpenAIClient:
         response = await self._run_with_failover(
             lambda client: client.chat.completions.create(**kwargs)
         )
-        message = response.choices[0].message
+        choice = response.choices[0]
+        if getattr(choice, "finish_reason", None) == "length":
+            logger.warning(
+                "LLM completion truncated (finish_reason=length, model=%s)",
+                kwargs["model"],
+            )
+        message = choice.message
 
         msg_content: str | None = message.content
         tool_calls = [

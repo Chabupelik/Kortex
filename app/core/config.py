@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_dim: int = 384
     embedding_cache_dir: str = "data/fastembed"
+    embedding_idle_unload_seconds: int = 300
 
     postgres_user: str = "kortex"
     postgres_password: str = "postgres"
