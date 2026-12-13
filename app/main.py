@@ -22,6 +22,7 @@ from app.middlewares import AccessMiddleware, TypingMiddleware
 from app.routers import setup_routers
 from app.services.assistant_service import AssistantService, LLMClientProtocol
 from app.services.briefing_service import BriefingService
+from app.services.business_buffer_service import BusinessBufferService
 from app.services.code_runner_service import CodeRunnerService
 from app.services.forward_buffer_service import ForwardBufferService
 from app.services.memory_service import MemoryService
@@ -96,6 +97,7 @@ def create_container(
         note_service=note_service,
     )
     forward_buffer = ForwardBufferService(timezone_name=cfg.timezone)
+    business_buffer = BusinessBufferService(timezone_name=cfg.timezone)
     briefing_service = BriefingService(
         reminder_service=reminder_service,
         task_service=task_service,
@@ -119,6 +121,7 @@ def create_container(
         "tool_registry": tool_registry,
         "assistant_service": assistant_service,
         "forward_buffer": forward_buffer,
+        "business_buffer": business_buffer,
         "briefing_service": briefing_service,
     }
 

@@ -39,6 +39,7 @@ def test_dispatcher_bootstrap(test_settings: Settings) -> None:
     assert "openai_client" in dp.workflow_data
     assert "assistant_service" in dp.workflow_data
     assert "forward_buffer" in dp.workflow_data
+    assert "business_buffer" in dp.workflow_data
     assert "briefing_service" in dp.workflow_data
     assert "memory_service" in dp.workflow_data
     assert "note_service" in dp.workflow_data
@@ -52,5 +53,6 @@ def test_dispatcher_bootstrap(test_settings: Settings) -> None:
     assert [r.name for r in dp.sub_routers] == [
         "common_commands",
         "callbacks",
+        "business_chat",
         "assistant_chat",
     ]

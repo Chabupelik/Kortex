@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     reminder_poll_seconds: int = 15
     morning_digest_enabled: bool = True
     morning_digest_cron: str = "0 8,20 * * *"
+    business_trigger_words: str = "кортекс,kortex"
 
     @property
     def database_url(self) -> str:
@@ -71,6 +72,16 @@ class Settings(BaseSettings):
         return list(
             dict.fromkeys(
                 url.strip() for url in self.city_rss_urls.split(",") if url.strip()
+            )
+        )
+
+    @property
+    def business_trigger_words_list(self) -> list[str]:
+        return list(
+            dict.fromkeys(
+                word.strip().lower()
+                for word in self.business_trigger_words.split(",")
+                if word.strip()
             )
         )
 
