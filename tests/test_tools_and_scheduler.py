@@ -794,8 +794,11 @@ async def test_notes_service_tool_and_command(
                 "action": "add",
                 "title": "Privacy-first счётчик уникальных визитов",
                 "content": (
-                    "Считать HMAC-SHA256(daily_salt, ip + user_agent) и класть в "
-                    "Redis HyperLogLog (PFADD) с TTL 24 часа без сохранения IP."
+                    "- Считать `HMAC-SHA256(daily_salt, ip + user_agent)` и класть в "
+                    "Redis HyperLogLog (`PFADD`) `<visitor_key>` с TTL 24 часа без сохранения IP.\n"
+                    "```python\n"
+                    'key = hmac.new(salt, ip.encode(), "sha256").hexdigest()\n'
+                    "```"
                 ),
                 "category": "идея",
             },
@@ -831,6 +834,7 @@ async def test_notes_service_tool_and_command(
     assert "выбери notes (НЕ tasks!)" in router_prompt
     assert "НЕ ПУТАЙ" in main_prompt
     assert "manage_notes" in main_prompt
+    assert "НЕ переписывай дословно" in main_prompt
 
     # Search, get, update via manage_notes tool
     search_res = json.loads(
@@ -871,6 +875,12 @@ async def test_notes_service_tool_and_command(
     assert f"#{note_id}" in list_text
     assert "бэкенд" in list_text
     assert "HMAC-SHA256" in list_text
+    assert (
+        "• Считать <code>HMAC-SHA256(daily_salt, ip + user_agent)</code>" in list_text
+    )
+    assert "&lt;visitor_key&gt;" in list_text
+    assert '<pre><code class="language-python">key = hmac.new' in list_text
+    assert "```" not in list_text
 
     msg.answer.reset_mock()
     msg.text = f"/notes #{note_id}"

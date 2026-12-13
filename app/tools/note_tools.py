@@ -16,7 +16,11 @@ class ManageNotesArgs(BaseModel):
     )
     content: str | None = Field(
         default=None,
-        description="Clean structured note body preserving key details (required for add)",
+        description=(
+            "Concise distilled note body (3-6 short bullets, ~250-600 chars) preserving "
+            "key technical details/commands/code; do NOT copy raw dialogs or screenshots "
+            "verbatim unless explicitly asked (required for add)"
+        ),
     )
     category: str | None = Field(
         default=None,

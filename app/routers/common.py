@@ -19,6 +19,7 @@ from app.utils.telegram import (
     answer_html_long,
     answer_media_album,
     answer_photo_file,
+    markdown_to_telegram_html,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ def _format_note_block(note: Note, note_service: NoteService) -> str:
     meta_tag = f" <i>[{' · '.join(meta_parts)}]</i>"
     return (
         f"📝 <b>{html.escape(note.title)}</b> (<code>#{note.id}</code>){meta_tag}\n"
-        f"{html.escape(note.content)}"
+        f"{markdown_to_telegram_html(note.content)}"
     )
 
 
