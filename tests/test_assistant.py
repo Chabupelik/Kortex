@@ -844,3 +844,96 @@ async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_c
     decoded = base64.b64decode(image_url.split(",", 1)[1])
     with Image.open(io.BytesIO(decoded)) as sent_img:
         assert max(sent_img.size) <= 1024
+
+
+async def test_vision_turn_hands_off_to_text_model_or_summarizes_on_post_tool_429() -> (
+    None
+):
+    class _NoteArgs(BaseModel):
+        title: str = Field(description="Title")
+
+    registry = ToolRegistry()
+
+    async def _add_note(ctx: ToolContext, args: _NoteArgs) -> dict[str, Any]:
+        _ = ctx
+        return {"status": "created", "id": 3, "title": args.title}
+
+    registry.register(
+        "manage_notes", "Manage notes", _NoteArgs, _add_note, domain="notes"
+    )
+
+    tool_call_completion = LLMCompletion(
+        tool_calls=[
+            ToolCallInfo(
+                id="n1",
+                name="manage_notes",
+                arguments='{"title": "Визиты без IP"}',
+            )
+        ],
+        raw_message={
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "n1",
+                    "type": "function",
+                    "function": {
+                        "name": "manage_notes",
+                        "arguments": '{"title": "Визиты без IP"}',
+                    },
+                }
+            ],
+        },
+    )
+
+    # Sub-case A: vision model hits 429 after tool call -> handoff to primary text model succeeds
+    llm_handoff = _BadRequestLLMClient(
+        [
+            tool_call_completion,
+            _make_rate_limit_error("vision rate limit"),
+            LLMCompletion(content="Готово, сохранил заметку #3."),
+        ]
+    )
+    svc_handoff = AssistantService(
+        llm_handoff,
+        tool_registry=registry,
+        vision_model="vision-m",
+    )
+    reply_a = await svc_handoff.handle_image(
+        b"fake-bytes",
+        mime_type="image/jpeg",
+        caption="сохрани в заметки",
+        user_id=101,
+    )
+    assert reply_a.text == "Готово, сохранил заметку #3."
+    assert reply_a.tool_calls_used == 1
+    assert llm_handoff.calls[0]["model_override"] == "vision-m"
+    assert llm_handoff.calls[1]["model_override"] == "vision-m"
+    handoff_call = llm_handoff.calls[2]
+    assert handoff_call["model_override"] is None
+    assert handoff_call["tools"] is None
+    assert "image_url" not in str(handoff_call["messages"])
+
+    # Sub-case B: both vision and primary text handoff hit 429 after tool execution -> local summary
+    llm_both_429 = _BadRequestLLMClient(
+        [
+            tool_call_completion,
+            _make_rate_limit_error("vision rate limit"),
+            _make_rate_limit_error("text rate limit"),
+        ]
+    )
+    svc_both_429 = AssistantService(
+        llm_both_429,
+        tool_registry=registry,
+        vision_model="vision-m",
+    )
+    reply_b = await svc_both_429.handle_image(
+        b"fake-bytes",
+        mime_type="image/jpeg",
+        caption="сохрани в заметки",
+        user_id=101,
+    )
+    assert reply_b.tool_calls_used == 1
+    assert "#3" in reply_b.text
+    assert "Визиты без IP" in reply_b.text
+    assert "уже выполнены" in reply_b.text

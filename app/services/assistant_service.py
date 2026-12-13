@@ -198,6 +198,74 @@ def _messages_without_tool_roles(
     return clean
 
 
+def _strip_images_from_messages(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    stripped: list[dict[str, Any]] = []
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") == "image_url"
+            for part in content
+        ):
+            text_parts = [
+                str(part.get("text") or "").strip()
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            base_text = "\n\n".join(part for part in text_parts if part)
+            note = "[Изображение уже проанализировано на предыдущем шаге]"
+            new_content = f"{base_text}\n\n{note}" if base_text else note
+            stripped.append({**msg, "content": new_content})
+        else:
+            stripped.append(dict(msg))
+    return stripped
+
+
+def _format_completed_tools_fallback(
+    executed_tools: Sequence[tuple[str, str]],
+) -> str:
+    lines: list[str] = []
+    for tool_name, raw_output in executed_tools:
+        status = "выполнено"
+        item_id: Any = None
+        label: str | None = None
+        try:
+            payload = json.loads(raw_output)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            if isinstance(payload.get("status"), str):
+                status = payload["status"]
+            item_id = (
+                payload.get("id")
+                or payload.get("note_id")
+                or payload.get("task_id")
+                or payload.get("memory_id")
+            )
+            raw_label = payload.get("title") or payload.get("content")
+            if isinstance(raw_label, str) and raw_label.strip():
+                clean_label = raw_label.strip()
+                label = (
+                    f"{clean_label[:80].rstrip()}…"
+                    if len(clean_label) > 80
+                    else clean_label
+                )
+        details = [status]
+        if item_id is not None:
+            details.append(f"#{item_id}")
+        entry = f"• {tool_name}: {' '.join(details)}"
+        if label:
+            entry += f" — «{label}»"
+        lines.append(entry)
+
+    body = "\n".join(lines) if lines else "• Действия выполнены."
+    return (
+        f"Выполнил:\n{body}\n\n"
+        "На финальном ответе упёрся в лимит API (429), но действия выше уже выполнены."
+    )
+
+
 class LLMClientProtocol(Protocol):
     async def chat_completion(
         self,
@@ -333,7 +401,9 @@ class AssistantService:
                 "НЕ переписывай дословно сырой диалог, переписку или скриншот, если пользователь "
                 "сам не попросил «сохрани дословно». Сохраняй ключевые термины, формулы и код "
                 "в бэктиках (`...` или короткий блок ```), никогда не обрывай текст на полуслове; "
-                "при необходимости укажи category. В ответе покажи #id, заголовок и суть заметки.\n"
+                "при необходимости укажи category. Чтобы переделать или обновить существующую "
+                'заметку, вызывай manage_notes(action="update", note_id=...) в ОДИН шаг '
+                "вместо delete + add в два шага. В ответе покажи #id, заголовок и суть заметки.\n"
                 '• Задачи → manage_tasks(action="add"): ТОЛЬКО конкретные дела и поручения, '
                 "которые нужно выполнить и закрыть («добавь задачу», «надо сделать/починить/"
                 "купить/переписать…»). НЕ создавай задачу для идей и конспектов! "
@@ -675,17 +745,72 @@ class AssistantService:
 
         chat_temperature = 0.65 if tool_schemas is None else 0.3
         tool_calls_used = 0
+        executed_tools: list[tuple[str, str]] = []
         escalated_tools = False
         retried_without_markup = False
+        dropped_vision_for_text_fallback = False
         for step in range(self._max_tool_iterations):
             step_tool_choice = first_step_tool_choice if step == 0 else None
-            completion = await self._chat_with_tool_recovery(
-                messages=messages,
-                tool_schemas=tool_schemas,
-                model_override=model_override,
-                tool_choice=step_tool_choice,
-                temperature=chat_temperature if step == 0 else 0.35,
-            )
+            try:
+                completion = await self._chat_with_tool_recovery(
+                    messages=messages,
+                    tool_schemas=tool_schemas,
+                    model_override=model_override,
+                    tool_choice=step_tool_choice,
+                    temperature=chat_temperature if step == 0 else 0.35,
+                )
+            except RateLimitError:
+                if tool_calls_used == 0:
+                    raise
+                if model_override is not None and not dropped_vision_for_text_fallback:
+                    logger.warning(
+                        "Vision model rate-limited after %d executed tool(s); handing off to primary text model",
+                        tool_calls_used,
+                    )
+                    dropped_vision_for_text_fallback = True
+                    messages = _strip_images_from_messages(messages)
+                    model_override = None
+                    tool_schemas = None
+                    try:
+                        completion = await self._chat_with_tool_recovery(
+                            messages=messages,
+                            tool_schemas=None,
+                            model_override=None,
+                            tool_choice=None,
+                            temperature=0.35,
+                        )
+                    except RateLimitError:
+                        logger.warning(
+                            "Primary text model handoff also rate-limited after %d executed tool(s); returning local summary",
+                            tool_calls_used,
+                        )
+                        fallback_text = _format_completed_tools_fallback(executed_tools)
+                        await self._save_turn(
+                            effective_user_id,
+                            saved_user_content,
+                            fallback_text,
+                            history_repo,
+                        )
+                        return AssistantReply(
+                            text=fallback_text,
+                            tool_calls_used=tool_calls_used,
+                        )
+                else:
+                    logger.warning(
+                        "LLM rate-limited after %d executed tool(s); returning local summary",
+                        tool_calls_used,
+                    )
+                    fallback_text = _format_completed_tools_fallback(executed_tools)
+                    await self._save_turn(
+                        effective_user_id,
+                        saved_user_content,
+                        fallback_text,
+                        history_repo,
+                    )
+                    return AssistantReply(
+                        text=fallback_text,
+                        tool_calls_used=tool_calls_used,
+                    )
             if not completion.tool_calls:
                 raw_content = completion.content or ""
                 has_tool_markup = bool(
@@ -768,6 +893,7 @@ class AssistantService:
                         ensure_ascii=False,
                     )
 
+                executed_tools.append((call.name, tool_output))
                 messages.append(
                     {
                         "role": "tool",
