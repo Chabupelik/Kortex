@@ -226,10 +226,11 @@ async def _deliver_business_reply(
     text: str,
     *,
     format_markdown: bool = True,
-) -> None:
+) -> list[int]:
     chunk_limit = 3400 if format_markdown else TELEGRAM_MAX_MESSAGE_LENGTH - 32
     chunks = split_message(text, max_length=chunk_limit)
     edited_first = False
+    sent_ids: list[int] = []
 
     for idx, chunk in enumerate(chunks):
         include_header = idx == 0
@@ -253,12 +254,18 @@ async def _deliver_business_reply(
             try:
                 await status_msg.edit_text(target_text, parse_mode=parse_mode)
                 edited_first = True
+                mid = getattr(status_msg, "message_id", None)
+                if isinstance(mid, int):
+                    sent_ids.append(mid)
                 continue
             except TelegramBadRequest:
                 if parse_mode == ParseMode.HTML:
                     with contextlib.suppress(Exception):
                         await status_msg.edit_text(plain_fallback, parse_mode=None)
                         edited_first = True
+                        mid = getattr(status_msg, "message_id", None)
+                        if isinstance(mid, int):
+                            sent_ids.append(mid)
                         continue
             except Exception:
                 logger.debug(
@@ -267,9 +274,14 @@ async def _deliver_business_reply(
                 )
 
         try:
-            await message.answer(target_text, parse_mode=parse_mode)
+            sent = await message.answer(target_text, parse_mode=parse_mode)
         except TelegramBadRequest:
-            await message.answer(plain_fallback, parse_mode=None)
+            sent = await message.answer(plain_fallback, parse_mode=None)
+        mid = getattr(sent, "message_id", None)
+        if isinstance(mid, int):
+            sent_ids.append(mid)
+
+    return sent_ids
 
 
 @router.business_connection()
@@ -504,7 +516,7 @@ async def handle_business_message(
         )
         return
 
-    await _deliver_business_reply(message, status_msg, reply.text)
+    reply_msg_ids = await _deliver_business_reply(message, status_msg, reply.text)
     business_buffer.record_message(
         conn_id,
         message.chat.id,
@@ -513,5 +525,54 @@ async def handle_business_message(
             text=reply.text,
             timestamp=datetime.now(UTC),
             is_owner=True,
+            message_id=reply_msg_ids[0] if reply_msg_ids else None,
         ),
+    )
+
+
+@router.edited_business_message()
+async def handle_edited_business_message(
+    message: types.Message,
+    business_buffer: BusinessBufferService,
+    settings: Settings,
+) -> None:
+    conn_id = message.business_connection_id
+    if not conn_id:
+        return
+
+    allowed_ids = frozenset(settings.allowed_user_ids_list)
+    if (await _authorize_connection(message, business_buffer, allowed_ids)) is None:
+        return
+
+    message_id = getattr(message, "message_id", None)
+    if not isinstance(message_id, int):
+        return
+
+    text = _describe_message_for_buffer(message)
+    photo_info = _extract_photo_file_info(message)
+    photo_file_id = photo_info[1] if photo_info is not None else None
+    if not text and not photo_file_id:
+        return
+
+    business_buffer.update_message(
+        conn_id,
+        message.chat.id,
+        message_id,
+        text=text,
+        photo_file_id=photo_file_id,
+    )
+
+
+@router.deleted_business_messages()
+async def handle_deleted_business_messages(
+    event: types.BusinessMessagesDeleted,
+    business_buffer: BusinessBufferService,
+) -> None:
+    if not event.business_connection_id or not event.message_ids:
+        return
+
+    business_buffer.delete_messages(
+        event.business_connection_id,
+        event.chat.id,
+        event.message_ids,
     )
