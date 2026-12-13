@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from aiogram import Bot, Router, types
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from openai import RateLimitError
 
 from app.core.config import Settings
@@ -18,10 +20,12 @@ from app.services.business_buffer_service import (
 )
 from app.utils.documents import guess_image_mime, is_image_document
 from app.utils.telegram import (
-    answer_long,
+    TELEGRAM_MAX_MESSAGE_LENGTH,
     build_user_context,
     extract_reply_text,
     format_rate_limit_message,
+    markdown_to_telegram_html,
+    split_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -210,6 +214,64 @@ async def _download_telegram_file(
         return None
 
 
+def _format_business_chunk_html(chunk: str, *, include_header: bool) -> str:
+    rendered = markdown_to_telegram_html(chunk)
+    header = "<b>🤖 Kortex</b>\n" if include_header else ""
+    return f"{header}<blockquote>{rendered}</blockquote>"
+
+
+async def _deliver_business_reply(
+    message: types.Message,
+    status_msg: types.Message | None,
+    text: str,
+    *,
+    format_markdown: bool = True,
+) -> None:
+    chunk_limit = 3400 if format_markdown else TELEGRAM_MAX_MESSAGE_LENGTH - 32
+    chunks = split_message(text, max_length=chunk_limit)
+    edited_first = False
+
+    for idx, chunk in enumerate(chunks):
+        include_header = idx == 0
+        plain_fallback = f"🤖 Kortex\n\n{chunk}" if include_header else chunk
+
+        if not format_markdown:
+            target_text = plain_fallback
+            parse_mode: ParseMode | None = None
+        else:
+            html_body = _format_business_chunk_html(
+                chunk, include_header=include_header
+            )
+            if len(html_body) > TELEGRAM_MAX_MESSAGE_LENGTH:
+                target_text = plain_fallback
+                parse_mode = None
+            else:
+                target_text = html_body
+                parse_mode = ParseMode.HTML
+
+        if idx == 0 and status_msg is not None and not edited_first:
+            try:
+                await status_msg.edit_text(target_text, parse_mode=parse_mode)
+                edited_first = True
+                continue
+            except TelegramBadRequest:
+                if parse_mode == ParseMode.HTML:
+                    with contextlib.suppress(Exception):
+                        await status_msg.edit_text(plain_fallback, parse_mode=None)
+                        edited_first = True
+                        continue
+            except Exception:
+                logger.debug(
+                    "Could not edit business status placeholder; falling back to answer",
+                    exc_info=True,
+                )
+
+        try:
+            await message.answer(target_text, parse_mode=parse_mode)
+        except TelegramBadRequest:
+            await message.answer(plain_fallback, parse_mode=None)
+
+
 @router.business_connection()
 async def handle_business_connection(
     event: types.BusinessConnection,
@@ -250,7 +312,13 @@ async def handle_business_message(
 ) -> None:
     from_user = getattr(message, "from_user", None)
     conn_id = getattr(message, "business_connection_id", None)
-    if from_user is None or from_user.is_bot or not conn_id or message.bot is None:
+    if (
+        from_user is None
+        or from_user.is_bot
+        or not conn_id
+        or message.bot is None
+        or isinstance(getattr(message, "sender_business_bot", None), types.User)
+    ):
         return
 
     allowed_ids = frozenset(settings.allowed_user_ids_list)
@@ -304,6 +372,13 @@ async def handle_business_message(
             chat_id=message.chat.id,
             action="typing",
             business_connection_id=conn_id,
+        )
+
+    status_msg: types.Message | None = None
+    with contextlib.suppress(Exception):
+        status_msg = await message.answer(
+            "<b>🤖 Kortex</b> · <i>⏳ думаю…</i>",
+            parse_mode=ParseMode.HTML,
         )
 
     chat_context = business_buffer.format_context(
@@ -372,8 +447,11 @@ async def handle_business_message(
                 message.bot, doc, getattr(doc, "file_size", None)
             )
             if doc_bytes is None:
-                await message.answer(
-                    "Файл слишком большой или не удалось скачать (макс. 15 МБ)."
+                await _deliver_business_reply(
+                    message,
+                    status_msg,
+                    "Файл слишком большой или не удалось скачать (макс. 15 МБ).",
+                    format_markdown=False,
                 )
                 return
             reply = await assistant_service.handle_document(
@@ -400,21 +478,33 @@ async def handle_business_message(
                 use_dialog_history=False,
             )
     except ValueError as exc:
-        await message.answer(f"Неподдерживаемый формат файла: {exc}", parse_mode=None)
+        await _deliver_business_reply(
+            message,
+            status_msg,
+            f"Неподдерживаемый формат файла: {exc}",
+            format_markdown=False,
+        )
         return
     except RateLimitError as exc:
         logger.warning("Rate limit reached in business chat: %s", exc)
-        await message.answer(format_rate_limit_message(exc), parse_mode=None)
+        await _deliver_business_reply(
+            message,
+            status_msg,
+            format_rate_limit_message(exc),
+            format_markdown=False,
+        )
         return
     except Exception:
         logger.exception("Failed to process Telegram Business message")
-        await message.answer(
+        await _deliver_business_reply(
+            message,
+            status_msg,
             "Не удалось обработать запрос. Попробуй ещё раз.",
-            parse_mode=None,
+            format_markdown=False,
         )
         return
 
-    await answer_long(message, reply.text)
+    await _deliver_business_reply(message, status_msg, reply.text)
     business_buffer.record_message(
         conn_id,
         message.chat.id,

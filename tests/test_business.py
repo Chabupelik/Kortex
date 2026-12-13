@@ -186,7 +186,9 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     trigger_msg.video_note = None
     trigger_msg.sticker = None
     trigger_msg.reply_to_message = None
-    trigger_msg.answer = AsyncMock()
+    status_msg = MagicMock(spec=types.Message)
+    status_msg.edit_text = AsyncMock()
+    trigger_msg.answer = AsyncMock(return_value=status_msg)
 
     await handle_business_message(trigger_msg, assistant, buffer, cfg)
 
@@ -208,11 +210,38 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
         business_connection_id="bc_1",
     )
     trigger_msg.answer.assert_awaited_once_with(
-        "На скрине ошибка соединения с Postgres.",
+        "<b>🤖 Kortex</b> · <i>⏳ думаю…</i>",
+        parse_mode=ParseMode.HTML,
+    )
+    status_msg.edit_text.assert_awaited_once_with(
+        "<b>🤖 Kortex</b>\n<blockquote>На скрине ошибка соединения с Postgres.</blockquote>",
         parse_mode=ParseMode.HTML,
     )
     ctx_after = buffer.format_context("bc_1", 5001)
     assert "[Kortex]: На скрине ошибка соединения с Postgres." in ctx_after
+
+    # 4. Self-echo from sender_business_bot must be ignored without buffering or calling LLM
+    assistant.generate_reply.reset_mock()
+    bot_echo_msg = MagicMock(spec=types.Message)
+    bot_echo_msg.bot = bot
+    bot_echo_msg.business_connection_id = "bc_1"
+    bot_echo_msg.message_id = 13
+    bot_echo_msg.date = datetime(2026, 12, 13, 18, 43, tzinfo=UTC)
+    bot_echo_msg.from_user = casual_owner_msg.from_user
+    bot_echo_msg.sender_business_bot = types.User(
+        id=9184706292,
+        is_bot=True,
+        first_name="Kortex",
+        username="kortex_chabupelik_bot",
+    )
+    bot_echo_msg.chat = contact_msg.chat
+    bot_echo_msg.text = "Кортекс, эхо"
+    bot_echo_msg.answer = AsyncMock()
+
+    await handle_business_message(bot_echo_msg, assistant, buffer, cfg)
+    assistant.generate_reply.assert_not_awaited()
+    bot_echo_msg.answer.assert_not_awaited()
+    assert "эхо" not in buffer.format_context("bc_1", 5001)
 
 
 async def test_business_message_blocks_unauthorized_connection() -> None:
