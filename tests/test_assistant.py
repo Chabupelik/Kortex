@@ -541,7 +541,7 @@ async def test_openai_client_rotates_keys_sticky_on_429_and_401() -> None:
         client2.chat.completions.create.await_args_list[0].kwargs[
             "max_completion_tokens"
         ]
-        == 4096
+        == 8192
     )
 
     res2 = await oc.chat_completion([{"role": "user", "content": "Ещё раз"}])

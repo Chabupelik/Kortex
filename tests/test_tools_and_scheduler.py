@@ -844,6 +844,68 @@ async def test_briefing_service_includes_news_and_manual_command(
     )
     assert len(curated_six["world"]) == 6
 
+    # Per-section RSS fallback when LLM omits a section (e.g. city=[])
+    partial_llm = MagicMock()
+    partial_llm.chat_completion = AsyncMock(
+        return_value=LLMCompletion(
+            content=json.dumps(
+                {
+                    "world": [
+                        {
+                            "ref": "w1",
+                            "title": "Мировая новость #1",
+                            "date": now.strftime("%d.%m"),
+                            "summary": "Факты по миру.",
+                            "source": "Коммерсантъ Мир",
+                        }
+                    ],
+                    "russia": [],
+                    "city": [],
+                },
+                ensure_ascii=False,
+            )
+        )
+    )
+    partial_briefing = BriefingService(
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        web_integration=fake_web,
+        llm_client=partial_llm,
+        timezone_name="Europe/Moscow",
+        default_city="Moscow",
+    )
+    curated_partial = await partial_briefing._curate_news_sections(
+        now,
+        "Москва",
+        {
+            "world": [
+                {
+                    "title": "Мир 1",
+                    "source": "Коммерсантъ Мир",
+                    "url": "https://example.com/w1",
+                    "published_at": now.isoformat(),
+                    "content": "Описание 1",
+                }
+            ],
+            "russia": [],
+            "city": [
+                {
+                    "title": "Городское событие дня",
+                    "source": "Город ТВ",
+                    "url": "https://example.com/c1",
+                    "published_at": now.isoformat(),
+                    "content": "Подробности городского события.",
+                    "image_url": "https://example.com/c1.jpg",
+                }
+            ],
+        },
+    )
+    assert len(curated_partial["world"]) == 1
+    assert curated_partial["world"][0]["title"] == "Мировая новость #1"
+    assert len(curated_partial["city"]) == 1
+    assert curated_partial["city"][0]["title"] == "Городское событие дня"
+    assert curated_partial["city"][0]["image_url"] == "https://example.com/c1.jpg"
+
 
 async def test_notes_service_tool_and_command(
     stage3_session_maker: async_sessionmaker[AsyncSession],

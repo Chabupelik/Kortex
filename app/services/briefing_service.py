@@ -397,6 +397,26 @@ class BriefingService:
                 )
                 if len(items_out) >= _MAX_NEWS_PER_SECTION:
                     break
+            if not items_out and (news_data.get(key) or []):
+                logger.warning(
+                    "LLM omitted section '%s' in briefing, falling back to RSS items",
+                    key,
+                )
+                for it in (news_data.get(key) or [])[:_MAX_NEWS_PER_SECTION]:
+                    fallback_title = str(it.get("title") or "").strip()
+                    if not fallback_title:
+                        continue
+                    items_out.append(
+                        {
+                            "title": fallback_title,
+                            "date": self._format_local_date(
+                                str(it.get("published_at") or "")
+                            ),
+                            "summary": str(it.get("content") or "").strip(),
+                            "source": str(it.get("source") or "Источник").strip(),
+                            "image_url": str(it.get("image_url") or "").strip(),
+                        }
+                    )
             normalized[key] = items_out
 
         return normalized
@@ -492,7 +512,7 @@ class BriefingService:
         if self._weather is not None:
             try:
                 if isinstance(self._weather, WeatherIntegration):
-                    raw_weather = await self._weather.get_weather(days=1)
+                    raw_weather = await self._weather.get_weather(days=2)
                     if raw_weather.get("status") == "ok":
                         weather_line = self._weather.format_brief_from_data(raw_weather)
                         weather_overview = _weather_data_to_overview(raw_weather)

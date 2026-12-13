@@ -256,7 +256,7 @@ class OpenAIClient:
             "model": model_override or self._chat_model,
             "messages": messages,
             "temperature": temperature,
-            "max_completion_tokens": 4096,
+            "max_completion_tokens": 8192,
         }
         if tools:
             kwargs["tools"] = tools
