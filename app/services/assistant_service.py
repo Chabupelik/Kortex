@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import re
@@ -11,11 +12,14 @@ from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openai import BadRequestError, RateLimitError
+from PIL import Image, ImageOps
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.chat_message_repo import ChatMessageRepository
 from app.schemas.assistant import AssistantReply, LLMCompletion, UserContext
 from app.services.memory_service import MemoryService
+from app.services.note_service import NoteService
+from app.services.task_service import TaskService
 from app.tools.registry import ToolContext, ToolRegistry
 from app.utils.documents import extract_document_text
 
@@ -44,6 +48,51 @@ _INTERNAL_MARKUP_RE = re.compile(
     r"<(?:think|tool_call)>[\s\S]*?(?:</(?:think|tool_call)>|$)",
     re.IGNORECASE,
 )
+
+_MAX_LLM_IMAGE_SIDE = 1024
+_MAX_LLM_IMAGE_BYTES = 250_000
+
+
+def _prepare_image_for_llm(
+    raw_bytes: bytes,
+    mime_type: str,
+    *,
+    max_side: int = _MAX_LLM_IMAGE_SIDE,
+    max_bytes: int = _MAX_LLM_IMAGE_BYTES,
+) -> tuple[bytes, str]:
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as opened:
+            transposed = ImageOps.exif_transpose(opened)
+            img: Image.Image = transposed if transposed is not None else opened
+            was_resized = max(img.size) > max_side
+            if not was_resized and len(raw_bytes) <= max_bytes:
+                return raw_bytes, mime_type
+
+            work = img.copy()
+            if was_resized:
+                work.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+
+            if work.mode in {"RGBA", "LA"} or (
+                work.mode == "P" and "transparency" in work.info
+            ):
+                rgba = work.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.getchannel("A"))
+                rgb = bg
+            elif work.mode != "RGB":
+                rgb = work.convert("RGB")
+            else:
+                rgb = work
+
+            out = io.BytesIO()
+            rgb.save(out, format="JPEG", quality=82, optimize=True)
+            encoded = out.getvalue()
+    except (OSError, ValueError):
+        return raw_bytes, mime_type
+
+    if was_resized or len(encoded) < len(raw_bytes):
+        return encoded, "image/jpeg"
+    return raw_bytes, mime_type
 
 
 def _strip_model_markup(text: str) -> str:
@@ -208,6 +257,8 @@ class AssistantService:
         vision_model: str = "",
         enable_intent_router: bool = False,
         router_model: str = "",
+        task_service: TaskService | None = None,
+        note_service: NoteService | None = None,
     ) -> None:
         self._llm = llm_client
         self._timezone_name = timezone_name
@@ -222,6 +273,8 @@ class AssistantService:
         self._vision_model = vision_model.strip()
         self._enable_intent_router = enable_intent_router
         self._router_model = router_model.strip()
+        self._task_service = task_service
+        self._note_service = note_service
 
     @staticmethod
     def _resolve_timezone(timezone_name: str) -> tzinfo | None:
@@ -236,6 +289,7 @@ class AssistantService:
         user_context: UserContext | None = None,
         loaded_history_count: int = 0,
         rag_context: str = "",
+        domain_context: str = "",
     ) -> str:
         now = datetime.now(self._tz)
         weekday = _WEEKDAYS_RU[now.weekday()]
@@ -278,7 +332,12 @@ class AssistantService:
                 "укажи category. В ответе покажи #id, заголовок и суть заметки.\n"
                 '• Задачи → manage_tasks(action="add"): ТОЛЬКО конкретные дела и поручения, '
                 "которые нужно выполнить и закрыть («добавь задачу», «надо сделать/починить/"
-                "купить/переписать…»). НЕ создавай задачу для идей и конспектов!"
+                "купить/переписать…»). НЕ создавай задачу для идей и конспектов! "
+                'Чтобы переименовать или изменить задачу, вызывай manage_tasks(action="update", '
+                "task_id=...) — НЕ удаляй и не создавай задачу заново через delete + add.\n"
+                "• Батчинг: если нужно несколько независимых действий (например, обновить задачу "
+                "и добавить заметку), вызывай оба tool в ОДНОМ шаге параллельно и не вызывай "
+                "лишний list, если #id уже есть ниже или в диалоге."
             ),
             (
                 "Напоминания и прочее: через N минут/часов → set_reminder(delay_minutes=...), "
@@ -326,7 +385,77 @@ class AssistantService:
         if rag_context:
             lines.append(f"Релевантная долговременная память:\n{rag_context}")
 
+        if domain_context:
+            lines.append(domain_context)
+
         return "\n".join(lines)
+
+    async def _load_domain_context(
+        self,
+        user_id: int | None,
+        domains: Sequence[str] | None,
+    ) -> str:
+        if user_id is None or not domains:
+            return ""
+
+        blocks: list[str] = []
+        if "tasks" in domains and self._task_service is not None:
+            try:
+                pending = await self._task_service.list_tasks(
+                    user_id, status="pending", limit=15
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to preload tasks context for user_id=%s",
+                    user_id,
+                    exc_info=True,
+                )
+            else:
+                if not pending:
+                    blocks.append("Открытые задачи: пусто.")
+                else:
+                    task_lines = [
+                        "Открытые задачи (для update/complete/delete сразу бери #id отсюда без лишнего list):"
+                    ]
+                    for task in pending:
+                        proj = f"[{task.project}] " if task.project else ""
+                        title_preview = (
+                            f"{task.title[:120].rstrip()}…"
+                            if len(task.title) > 120
+                            else task.title
+                        )
+                        task_lines.append(f"• #{task.id} {proj}{title_preview}")
+                    blocks.append("\n".join(task_lines))
+
+        if "notes" in domains and self._note_service is not None:
+            try:
+                notes = await self._note_service.list_notes(user_id, limit=10)
+            except Exception:
+                logger.warning(
+                    "Failed to preload notes context for user_id=%s",
+                    user_id,
+                    exc_info=True,
+                )
+            else:
+                if not notes:
+                    blocks.append(
+                        "Сохранённые заметки: пусто (не вызывай manage_notes(list) для проверки дублей — сразу создавай add)."
+                    )
+                else:
+                    note_lines = [
+                        "Сохранённые заметки (заголовки — для add/update/delete по #id не вызывай list лишний раз; для чтения полного текста вызови list):"
+                    ]
+                    for note in notes:
+                        cat = f"[{note.category}] " if note.category else ""
+                        title_preview = (
+                            f"{note.title[:80].rstrip()}…"
+                            if len(note.title) > 80
+                            else note.title
+                        )
+                        note_lines.append(f"• #{note.id} {cat}{title_preview}")
+                    blocks.append("\n".join(note_lines))
+
+        return "\n".join(blocks)
 
     def _trim_history(
         self,
@@ -469,11 +598,16 @@ class AssistantService:
         if attached_images:
             parts: list[dict[str, Any]] = [{"type": "text", "text": llm_user_content}]
             for raw_bytes, mime in attached_images:
-                b64_image = base64.b64encode(raw_bytes).decode("ascii")
+                compact_bytes, compact_mime = await asyncio.to_thread(
+                    _prepare_image_for_llm,
+                    raw_bytes,
+                    mime,
+                )
+                b64_image = base64.b64encode(compact_bytes).decode("ascii")
                 parts.append(
                     {
                         "type": "image_url",
-                        "image_url": {"url": f"data:{mime};base64,{b64_image}"},
+                        "image_url": {"url": f"data:{compact_mime};base64,{b64_image}"},
                     }
                 )
             user_message_content = parts
@@ -483,28 +617,17 @@ class AssistantService:
             if self._vision_model:
                 model_override = self._vision_model
 
-        system_prompt = self._build_system_prompt(
-            user_context=user_context,
-            loaded_history_count=len(history_messages),
-            rag_context=rag_context,
-        )
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt},
-            *history_messages,
-            {"role": "user", "content": user_message_content},
-        ]
-
         tool_schemas = (
             self._tool_registry.openai_schemas()
             if self._tool_registry is not None and self._tool_registry.has_tools
             else None
         )
         first_step_tool_choice: str | None = None
+        selected_domains: list[str] | None = None
         if (
             self._tool_registry is not None
             and tool_schemas is not None
             and self._enable_intent_router
-            and not attached_images
         ):
             selected_domains, must_call_tool = await self._route_intent(
                 cleaned=cleaned,
@@ -512,6 +635,7 @@ class AssistantService:
                 rag_context=rag_context,
                 extra_context=extra_context,
                 reply_to_text=reply_to_text,
+                image_count=len(attached_images),
             )
             logger.info(
                 "Intent router domains=%s must_call_tool=%s",
@@ -529,6 +653,21 @@ class AssistantService:
                         tool_schemas = narrowed
                         if must_call_tool:
                             first_step_tool_choice = "required"
+
+        domain_context = await self._load_domain_context(
+            effective_user_id, selected_domains
+        )
+        system_prompt = self._build_system_prompt(
+            user_context=user_context,
+            loaded_history_count=len(history_messages),
+            rag_context=rag_context,
+            domain_context=domain_context,
+        )
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            *history_messages,
+            {"role": "user", "content": user_message_content},
+        ]
 
         chat_temperature = 0.65 if tool_schemas is None else 0.3
         tool_calls_used = 0
@@ -748,6 +887,7 @@ class AssistantService:
         rag_context: str,
         extra_context: str | None,
         reply_to_text: str | None,
+        image_count: int = 0,
     ) -> tuple[list[str] | None, bool]:
         if self._tool_registry is None or not self._tool_registry.has_tools:
             return None, False
@@ -768,7 +908,12 @@ class AssistantService:
             "«сохрани заметку», «кинь в заметки», «мои заметки», «удали заметку») → "
             "выбери notes (НЕ tasks!) с must_call_tool: true.\n"
             "- Конкретные дела к выполнению («добавь задачу», «надо сделать/починить/"
-            "купить», «мои задачи», «закрой задачу») → выбери tasks с must_call_tool: true.\n"
+            "купить», «мои задачи», «закрой задачу», «переименуй/переделай задачу») → "
+            "выбери tasks с must_call_tool: true.\n"
+            "- Если приложено изображение: просто разобрать/прочитать/объяснить скрин или "
+            'фото → {"domains": [], "must_call_tool": false}; если в подписи просят '
+            "сохранить данные со скрина в заметку/память или изменить задачу → выбери "
+            'нужные домены (например ["notes"] или ["tasks", "notes"]) с must_call_tool: true.\n'
             "- Просьба сохранить/найти/изменить/удалить факт или напоминание "
             "(включая короткие ссылки на прошлый список: «удали первую», «и вторую», "
             "«а др когда?»), погода, свежие факты, домены/ссылки (в т.ч. без https://, "
@@ -799,6 +944,8 @@ class AssistantService:
             user_parts.append(f"Приложенный контекст (превью): {extra_context[:280]}")
         if reply_to_text:
             user_parts.append(f"Ответ на сообщение: {reply_to_text[:200]}")
+        if image_count > 0:
+            user_parts.append(f"Приложено изображений: {image_count}")
         user_parts.append(f"Текущее сообщение: {cleaned}")
 
         try:

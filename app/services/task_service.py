@@ -69,6 +69,51 @@ class TaskService:
                 limit=limit,
             )
 
+    async def update_task(
+        self,
+        user_id: int,
+        task_id: int,
+        *,
+        title: str | None = None,
+        project: str | None = None,
+        deadline: str | None = None,
+    ) -> Task | None:
+        clean_title: str | None = None
+        if title is not None:
+            stripped = title.strip()
+            if not stripped:
+                raise ValueError("Task title cannot be empty")
+            clean_title = stripped[:500]
+
+        update_project = project is not None
+        clean_project = (
+            (project.strip()[:100] or None)
+            if update_project and project is not None
+            else None
+        )
+
+        update_deadline = deadline is not None
+        parsed_deadline = self.parse_deadline(deadline) if update_deadline else None
+
+        if clean_title is None and not update_project and not update_deadline:
+            raise ValueError(
+                "At least one field (title, project, deadline) is required for update"
+            )
+
+        async with self._session_maker() as session:
+            repo = TaskRepository(session)
+            task = await repo.update_task(
+                user_id=user_id,
+                task_id=task_id,
+                title=clean_title,
+                project=clean_project,
+                deadline=parsed_deadline,
+                update_project=update_project,
+                update_deadline=update_deadline,
+            )
+            await session.commit()
+            return task
+
     async def complete_task(self, user_id: int, task_id: int) -> Task | None:
         async with self._session_maker() as session:
             repo = TaskRepository(session)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import io
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +12,7 @@ from aiogram import Bot, types
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from openai import AuthenticationError, BadRequestError, RateLimitError
+from PIL import Image
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
@@ -18,7 +20,11 @@ from app.integrations.openai_client import OpenAIClient
 from app.routers.chat import handle_text_message, handle_voice_message
 from app.routers.common import help_command, start_command
 from app.schemas.assistant import LLMCompletion, ToolCallInfo, UserContext
-from app.services.assistant_service import AssistantService, _parse_router_decision
+from app.services.assistant_service import (
+    AssistantService,
+    _parse_router_decision,
+    _prepare_image_for_llm,
+)
 from app.tools.registry import ToolContext, ToolRegistry
 from app.utils.telegram import (
     answer_long,
@@ -739,3 +745,96 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
     assert "<tool_call" not in saved_assistant
     assert "Автопамять" in escalate_llm.calls[0]["messages"][0]["content"]
     assert "ТИХО вызывай save_memory" in escalate_llm.calls[1]["messages"][0]["content"]
+
+
+async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_context() -> (
+    None
+):
+    # Tiny/invalid stub bytes must pass through untouched (preserving test stubs)
+    assert _prepare_image_for_llm(b"fake-bytes", "image/jpeg") == (
+        b"fake-bytes",
+        "image/jpeg",
+    )
+
+    # Oversized PNG must be downscaled to <= 1024px max side as JPEG
+    large_buf = io.BytesIO()
+    Image.new("RGB", (1600, 1200), (24, 90, 180)).save(large_buf, format="PNG")
+    oversized_png = large_buf.getvalue()
+
+    compact_bytes, compact_mime = _prepare_image_for_llm(oversized_png, "image/png")
+    assert compact_mime == "image/jpeg"
+    with Image.open(io.BytesIO(compact_bytes)) as compact_img:
+        assert max(compact_img.size) <= 1024
+
+    class _DummyArgs(BaseModel):
+        value: str = Field(description="val")
+
+    registry = ToolRegistry()
+
+    async def _noop(ctx: ToolContext, args: _DummyArgs) -> dict[str, Any]:
+        _ = (ctx, args)
+        return {"status": "ok"}
+
+    registry.register("manage_tasks", "Manage tasks", _DummyArgs, _noop, domain="tasks")
+    registry.register("manage_notes", "Manage notes", _DummyArgs, _noop, domain="notes")
+    registry.register("web_search", "Search web", _DummyArgs, _noop, domain="web")
+
+    stub_tasks = MagicMock()
+    stub_tasks.list_tasks = AsyncMock(
+        return_value=[
+            SimpleNamespace(
+                id=14,
+                project="Portfolio",
+                title="Сайт портфолио сделать. Длинное старое описание",
+            )
+        ]
+    )
+    stub_notes = MagicMock()
+    stub_notes.list_notes = AsyncMock(return_value=[])
+
+    llm = _BadRequestLLMClient(
+        [
+            LLMCompletion(
+                content='{"domains": ["tasks", "notes"], "must_call_tool": true}'
+            ),
+            LLMCompletion(content="Обновил #14 и записал заметку."),
+        ]
+    )
+    service = AssistantService(
+        llm,
+        tool_registry=registry,
+        enable_intent_router=True,
+        router_model="fast-router",
+        task_service=stub_tasks,
+        note_service=stub_notes,
+    )
+
+    reply = await service.handle_image(
+        oversized_png,
+        mime_type="image/png",
+        caption="переделай задачу #14 и сохрани скрин в заметку",
+        user_id=101,
+    )
+    assert reply.text == "Обновил #14 и записал заметку."
+
+    # Call 0: text-only intent router, no image payload
+    router_call = llm.calls[0]
+    assert router_call["model_override"] == "fast-router"
+    router_user_text = router_call["messages"][-1]["content"]
+    assert "Приложено изображений: 1" in router_user_text
+    assert "image_url" not in str(router_call["messages"])
+
+    # Call 1: narrowed schemas (only tasks + notes, not web), compacted JPEG, and injected domain context
+    main_call = llm.calls[1]
+    tool_names = [t["function"]["name"] for t in main_call["tools"]]
+    assert tool_names == ["manage_tasks", "manage_notes"]
+    main_system = main_call["messages"][0]["content"]
+    assert "#14 [Portfolio]" in main_system
+    assert "Сохранённые заметки: пусто" in main_system
+
+    image_part = main_call["messages"][-1]["content"][1]
+    image_url: str = image_part["image_url"]["url"]
+    assert image_url.startswith("data:image/jpeg;base64,")
+    decoded = base64.b64decode(image_url.split(",", 1)[1])
+    with Image.open(io.BytesIO(decoded)) as sent_img:
+        assert max(sent_img.size) <= 1024

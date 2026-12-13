@@ -57,6 +57,31 @@ class TaskRepository(BaseRepository[Task]):
         await self.flush()
         return task
 
+    async def update_task(
+        self,
+        user_id: int,
+        task_id: int,
+        *,
+        title: str | None = None,
+        project: str | None = None,
+        deadline: datetime | None = None,
+        update_project: bool = False,
+        update_deadline: bool = False,
+    ) -> Task | None:
+        stmt = select(Task).where(Task.id == task_id, Task.user_id == user_id)
+        result = await self.session.execute(stmt)
+        task = result.scalar_one_or_none()
+        if task is None:
+            return None
+        if title is not None:
+            task.title = title
+        if update_project:
+            task.project = project
+        if update_deadline:
+            task.deadline = deadline
+        await self.flush()
+        return task
+
     async def delete_task(self, user_id: int, task_id: int) -> bool:
         stmt = delete(Task).where(Task.id == task_id, Task.user_id == user_id)
         result = await self.session.execute(stmt)

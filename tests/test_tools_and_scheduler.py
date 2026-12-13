@@ -895,3 +895,100 @@ async def test_notes_service_tool_and_command(
     msg.text = "/notes"
     await notes_command(msg, note_svc)
     assert "пока нет" in msg.answer.await_args.args[0]
+
+
+async def test_manage_tasks_update_preserves_id_and_updates_fields(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    registry = ToolRegistry()
+    register_task_tools(registry, task_svc)
+
+    created = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps(
+                {
+                    "action": "add",
+                    "title": "Старое название задачи",
+                    "project": "Portfolio",
+                    "deadline": "2026-12-20T18:00:00",
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert created["status"] == "created"
+    task_id = created["id"]
+
+    no_fields = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps({"action": "update", "task_id": task_id}),
+            ToolContext(user_id=101),
+        )
+    )
+    assert no_fields["status"] == "error"
+
+    missing = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps(
+                {
+                    "action": "update",
+                    "task_id": 999999,
+                    "title": "Несуществующая",
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert missing["status"] == "not_found"
+
+    updated_title = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps(
+                {
+                    "action": "update",
+                    "task_id": task_id,
+                    "title": "Сайт портфолио сделать",
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert updated_title["status"] == "updated"
+    assert updated_title["id"] == task_id
+    assert updated_title["title"] == "Сайт портфолио сделать"
+    assert updated_title["project"] == "Portfolio"
+
+    cleared_meta = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps(
+                {
+                    "action": "update",
+                    "task_id": task_id,
+                    "project": "",
+                    "deadline": "",
+                },
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert cleared_meta["status"] == "updated"
+    assert cleared_meta["id"] == task_id
+    assert cleared_meta["project"] is None
+    assert cleared_meta["deadline"] is None
+
+    tasks = await task_svc.list_tasks(101)
+    assert len(tasks) == 1
+    assert tasks[0].id == task_id
+    assert tasks[0].title == "Сайт портфолио сделать"
+    assert tasks[0].project is None
+    assert tasks[0].deadline is None

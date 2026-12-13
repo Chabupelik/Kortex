@@ -9,8 +9,8 @@ from app.tools.registry import ToolContext, ToolRegistry
 
 
 class ManageTasksArgs(BaseModel):
-    action: Literal["add", "list", "complete", "delete"]
-    title: str | None = Field(default=None, description="Task title (add)")
+    action: Literal["add", "list", "update", "complete", "delete"]
+    title: str | None = Field(default=None, description="Task title (add/update)")
     project: str | None = Field(default=None, description="Project name")
     deadline: str | None = Field(default=None, description="ISO datetime")
     task_id: int | None = Field(default=None, description="Task ID")
@@ -67,6 +67,31 @@ def register_task_tools(
         if args.task_id is None:
             return {"status": "error", "error": "task_id is required"}
 
+        if args.action == "update":
+            if args.title is None and args.project is None and args.deadline is None:
+                return {
+                    "status": "error",
+                    "error": "title, project, or deadline is required for update",
+                }
+            task_or_none = await task_service.update_task(
+                user_id=ctx.user_id,
+                task_id=args.task_id,
+                title=args.title,
+                project=args.project,
+                deadline=args.deadline,
+            )
+            if task_or_none is None:
+                return {"status": "not_found", "task_id": args.task_id}
+            return {
+                "status": "updated",
+                "id": task_or_none.id,
+                "title": task_or_none.title,
+                "project": task_or_none.project,
+                "deadline": (
+                    task_or_none.deadline.isoformat() if task_or_none.deadline else None
+                ),
+            }
+
         if args.action == "complete":
             task_or_none = await task_service.complete_task(
                 user_id=ctx.user_id, task_id=args.task_id
@@ -83,7 +108,8 @@ def register_task_tools(
     registry.register(
         name="manage_tasks",
         description=(
-            "Add, list, complete, or delete actionable to-do tasks (things to do/finish). "
+            "Add, list, update, complete, or delete actionable to-do tasks (things to do/finish). "
+            "Use action='update' to rename or edit a task by task_id instead of deleting and recreating. "
             "Do NOT use for ideas or notes."
         ),
         args_schema=ManageTasksArgs,
