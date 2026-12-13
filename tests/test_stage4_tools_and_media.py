@@ -31,6 +31,7 @@ from app.services.newspaper_renderer import (
     OverviewCardData,
     OverviewWeatherData,
     _clean_text,
+    _format_date_pill,
 )
 from app.utils.documents import (
     extract_document_text,
@@ -791,6 +792,11 @@ async def test_photo_and_document_handlers_with_vision_override() -> None:
 
 async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
     assert _clean_text("☀️ Погода — +5°C и 100₽ 🔥") == "Погода — +5°C и 100₽"
+    pill_now = datetime(2026, 12, 7, 20, 0, tzinfo=UTC)
+    assert _format_date_pill("07.12 18:45", pill_now)[0] == "СЕГОДНЯ · 18:45"
+    assert _format_date_pill("06.12 21:10", pill_now)[0] == "ВЧЕРА · 21:10"
+    assert _format_date_pill("05.12 14:30", pill_now)[0] == "05.12 · 14:30"
+    assert _format_date_pill("07.12", pill_now)[0] == "СЕГОДНЯ · 07.12"
 
     lead_buf = io.BytesIO()
     Image.new("RGB", (640, 360), (29, 78, 216)).save(lead_buf, format="JPEG")

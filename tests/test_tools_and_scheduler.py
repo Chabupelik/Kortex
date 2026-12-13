@@ -730,6 +730,8 @@ async def test_briefing_service_includes_news_and_manual_command(
     assert "Проверить деплой" in pkg.html_fallback
     assert "Стороны согласовали итоговое коммюнике" in pkg.html_fallback
     assert "<a href=" not in pkg.html_fallback
+    expected_pub = now.astimezone(ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M")
+    assert expected_pub in pkg.html_fallback
 
     evening_now = datetime(2026, 12, 7, 20, 0, tzinfo=ZoneInfo("Europe/Moscow"))
     evening_pkg = await briefing.build_briefing_package_for_user(101, now=evening_now)
@@ -796,6 +798,7 @@ async def test_briefing_service_includes_news_and_manual_command(
     assert "[w1]" in first_prompt
     assert "%D1%81" not in first_prompt
     assert curated_retry["world"][0]["image_url"] == "https://example.com/w1.jpg"
+    assert curated_retry["world"][0]["date"] == expected_pub
 
     # Curation preserves 6 items (up to 8) per section instead of truncating to 4
     six_world = [

@@ -191,17 +191,14 @@ class BriefingService:
     def current_local_time(self) -> datetime:
         return datetime.now(self._tz)
 
-    def _format_local_date(self, raw_pub: str) -> str:
-        dt = _parse_published_at(raw_pub)
-        if dt is None:
-            return ""
-        return dt.astimezone(self._tz).strftime("%d.%m")
-
     def _format_local_pub(self, raw_pub: str) -> str:
         dt = _parse_published_at(raw_pub)
         if dt is None:
             return ""
-        return dt.astimezone(self._tz).strftime("%d.%m %H:%M")
+        local_dt = dt.astimezone(self._tz)
+        if ":" not in raw_pub:
+            return local_dt.strftime("%d.%m")
+        return local_dt.strftime("%d.%m %H:%M")
 
     def _render_llm_news_input(
         self,
@@ -250,7 +247,7 @@ class BriefingService:
         for key in ("world", "russia", "city"):
             for item in news_data.get(key) or []:
                 url = str(item.get("url") or "").strip()
-                date_str = self._format_local_date(str(item.get("published_at") or ""))
+                date_str = self._format_local_pub(str(item.get("published_at") or ""))
                 img_url = str(item.get("image_url") or "").strip()
                 tkey = _normalize_title_key(str(item.get("title") or ""))
                 meta = (date_str, img_url)
@@ -278,7 +275,7 @@ class BriefingService:
                 f"Ты редактор газеты Kortex Daily на {now.strftime('%d.%m.%Y')}.\n"
                 "Верни ТОЛЬКО валидный JSON вида:\n"
                 "{\n"
-                '  "world": [{"ref": "w1", "title": "...", "date": "07.12", "summary": "...", "source": "BBC"}],\n'
+                '  "world": [{"ref": "w1", "title": "...", "date": "07.12 18:45", "summary": "...", "source": "BBC"}],\n'
                 '  "russia": [...],\n'
                 '  "city": [...]\n'
                 "}\n\n"
@@ -290,7 +287,7 @@ class BriefingService:
                 "- Пользователь НЕ открывает ссылки: выжимка должна полностью раскрывать суть "
                 "(что именно решили/ответили, цифры, даты). БЕЗ тизеров и воды.\n"
                 f"- В city ({city_name}) ставь события этого города/края, не соседних регионов.\n"
-                "- ref: точный код (w1, r2 и т.д.); date: ДД.ММ; title: 4–8 слов; "
+                "- ref: точный код (w1, r2 и т.д.); date: ДД.ММ ЧЧ:ММ; title: 4–8 слов; "
                 "summary: 2 предложения (~130–200 символов) без ссылок и emoji."
             )
 
@@ -346,7 +343,7 @@ class BriefingService:
                 key: [
                     {
                         "title": str(it.get("title") or "").strip(),
-                        "date": self._format_local_date(
+                        "date": self._format_local_pub(
                             str(it.get("published_at") or "")
                         ),
                         "summary": str(it.get("content") or "").strip(),
@@ -370,7 +367,7 @@ class BriefingService:
                 ref = str(raw.get("ref") or "").strip()
                 ref_item = ref_map.get(ref)
                 if ref_item is not None:
-                    ref_date = self._format_local_date(
+                    ref_date = self._format_local_pub(
                         str(ref_item.get("published_at") or "")
                     )
                     meta: tuple[str, str] | None = (
@@ -409,7 +406,7 @@ class BriefingService:
                     items_out.append(
                         {
                             "title": fallback_title,
-                            "date": self._format_local_date(
+                            "date": self._format_local_pub(
                                 str(it.get("published_at") or "")
                             ),
                             "summary": str(it.get("content") or "").strip(),

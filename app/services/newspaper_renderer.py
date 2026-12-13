@@ -300,10 +300,19 @@ def _format_date_pill(
     today_str = now.strftime("%d.%m")
     yesterday_str = (now - timedelta(days=1)).strftime("%d.%m")
 
-    if clean_date == today_str:
-        return f"СЕГОДНЯ · {clean_date}", (29, 78, 216), (255, 255, 255), None
-    if clean_date == yesterday_str:
-        return f"ВЧЕРА · {clean_date}", (254, 243, 199), (146, 64, 14), (245, 158, 11)
+    match = re.match(r"^(\d{2}\.\d{2})(?:\s+(\d{2}:\d{2}))?$", clean_date)
+    if match:
+        date_part = match.group(1)
+        time_part = match.group(2)
+        if date_part == today_str:
+            label = f"СЕГОДНЯ · {time_part}" if time_part else f"СЕГОДНЯ · {date_part}"
+            return label, (29, 78, 216), (255, 255, 255), None
+        if date_part == yesterday_str:
+            label = f"ВЧЕРА · {time_part}" if time_part else f"ВЧЕРА · {date_part}"
+            return label, (254, 243, 199), (146, 64, 14), (245, 158, 11)
+        label = f"{date_part} · {time_part}" if time_part else date_part
+        return label, (226, 232, 240), (30, 41, 59), (203, 213, 225)
+
     if clean_date:
         return clean_date, (226, 232, 240), (30, 41, 59), (203, 213, 225)
     return f"ВЫПУСК {today_str}", (226, 232, 240), (30, 41, 59), (203, 213, 225)
