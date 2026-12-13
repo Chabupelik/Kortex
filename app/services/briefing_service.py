@@ -32,11 +32,14 @@ from app.services.newspaper_renderer import (
     NewspaperRenderer,
     OverviewCardData,
     OverviewWeatherData,
+    briefing_edition_label,
 )
 from app.services.reminder_service import ReminderService
 from app.services.task_service import TaskService
 
 logger = logging.getLogger(__name__)
+
+_MAX_NEWS_PER_SECTION = 8
 
 
 @dataclass(slots=True)
@@ -205,8 +208,8 @@ class BriefingService:
         city_name: str,
         news_data: dict[str, list[dict[str, Any]]],
         *,
-        max_items_per_section: int = 6,
-        max_snippet_chars: int = 420,
+        max_items_per_section: int = 10,
+        max_snippet_chars: int = 260,
     ) -> tuple[str, dict[str, dict[str, Any]]]:
         sections = (
             ("world", "w", f"В мире ({city_name} не путать)"),
@@ -280,16 +283,18 @@ class BriefingService:
                 '  "city": [...]\n'
                 "}\n\n"
                 "Правила:\n"
-                "- В каждом разделе (world, russia, city) отбери 3–4 самые важные и свежие "
-                "новости строго по фактам из списка (без жёлтой прессы, рекламы и дублей).\n"
+                "- В каждом разделе (world, russia, city) отбери 6–7 самых важных, "
+                "разнообразных и свежих новостей строго по фактам из списка (без жёлтой "
+                "прессы, рекламы и дублей; если свежих достойных материалов меньше — "
+                "бери сколько есть, ничего не выдумывай).\n"
                 "- Пользователь НЕ открывает ссылки: выжимка должна полностью раскрывать суть "
                 "(что именно решили/ответили, цифры, даты). БЕЗ тизеров и воды.\n"
                 f"- В city ({city_name}) ставь события этого города/края, не соседних регионов.\n"
                 "- ref: точный код (w1, r2 и т.д.); date: ДД.ММ; title: 4–8 слов; "
-                "summary: 2–3 предложения (~150–250 символов) без ссылок и emoji."
+                "summary: 2 предложения (~130–200 символов) без ссылок и emoji."
             )
 
-            budgets = ((6, 420), (4, 220))
+            budgets = ((10, 260), (8, 180), (6, 120))
             for max_per_sec, max_chars in budgets:
                 raw_feed_text, ref_map = self._render_llm_news_input(
                     city_name,
@@ -349,7 +354,7 @@ class BriefingService:
                         "url": str(it.get("url") or "").strip(),
                         "image_url": str(it.get("image_url") or "").strip(),
                     }
-                    for it in (news_data.get(key) or [])[:4]
+                    for it in (news_data.get(key) or [])[:_MAX_NEWS_PER_SECTION]
                 ]
                 for key in ("world", "russia", "city")
             }
@@ -390,7 +395,7 @@ class BriefingService:
                         "image_url": img_url,
                     }
                 )
-                if len(items_out) >= 4:
+                if len(items_out) >= _MAX_NEWS_PER_SECTION:
                     break
             normalized[key] = items_out
 
@@ -404,7 +409,8 @@ class BriefingService:
         reminders: list[Any],
         tasks: list[Any],
     ) -> str:
-        sections = [f"☀️ <b>Утренний брифинг ({now.strftime('%d.%m.%Y')})</b>"]
+        icon, edition_title = briefing_edition_label(now)
+        sections = [f"{icon} <b>{edition_title} ({now.strftime('%d.%m.%Y')})</b>"]
         if weather_line:
             sections.append(weather_line)
 
@@ -547,12 +553,12 @@ class BriefingService:
         images: dict[str, bytes],
     ) -> list[NewsCardItem]:
         cards: list[NewsCardItem] = []
-        # Lead card gets full photo + up to 2 secondary cards get thumbnails
+        # Lead card gets full photo + up to 5 secondary cards get thumbnails across pages
         photos_used = 0
-        for idx, it in enumerate(items[:4]):
+        for idx, it in enumerate(items[:_MAX_NEWS_PER_SECTION]):
             img_url = str(it.get("image_url") or "")
             raw_img = images.get(img_url) if img_url else None
-            if raw_img is not None and (idx == 0 or photos_used < 3):
+            if raw_img is not None and (idx == 0 or photos_used < 6):
                 photos_used += 1
             else:
                 raw_img = None

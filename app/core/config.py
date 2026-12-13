@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     python_sandbox_timeout: float = 5.0
     reminder_poll_seconds: int = 15
     morning_digest_enabled: bool = True
-    morning_digest_cron: str = "0 8 * * *"
+    morning_digest_cron: str = "0 8,20 * * *"
 
     @property
     def database_url(self) -> str:

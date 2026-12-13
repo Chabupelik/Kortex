@@ -7,18 +7,21 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 from aiogram import Bot, types
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.methods import SendMessage
+from apscheduler.triggers.cron import CronTrigger
 from openai import APIStatusError
 from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.config import Settings
 from app.embeddings.local import LocalEmbeddingService
 from app.integrations.weather import WeatherIntegration
 from app.models import Base
@@ -419,8 +422,12 @@ async def test_scheduler_due_oneoff_cron_and_morning_digest(
     await scheduler.send_morning_digest()
     bot.send_message.assert_awaited_once()
     digest_text = bot.send_message.await_args.kwargs["text"]
-    assert "Утренний брифинг" in digest_text
+    assert "брифинг" in digest_text
     assert "Доделать RAG" in digest_text
+
+    default_cron = Settings.model_fields["morning_digest_cron"].default
+    assert default_cron == "0 8,20 * * *"
+    assert CronTrigger.from_crontab(default_cron) is not None
 
 
 async def test_scheduler_stops_retrying_failed_reminders(
@@ -710,7 +717,8 @@ async def test_briefing_service_includes_news_and_manual_command(
         assert rendered_page.width == 1080
         assert rendered_page.height >= 550
 
-    pkg = await briefing.build_briefing_package_for_user(101)
+    morning_now = datetime(2026, 12, 7, 8, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+    pkg = await briefing.build_briefing_package_for_user(101, now=morning_now)
     assert pkg.overview_page is not None
     assert pkg.overview_page[0] == "kortex_0_briefing.png"
     assert len(pkg.pages) == 3
@@ -722,6 +730,10 @@ async def test_briefing_service_includes_news_and_manual_command(
     assert "Проверить деплой" in pkg.html_fallback
     assert "Стороны согласовали итоговое коммюнике" in pkg.html_fallback
     assert "<a href=" not in pkg.html_fallback
+
+    evening_now = datetime(2026, 12, 7, 20, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+    evening_pkg = await briefing.build_briefing_package_for_user(101, now=evening_now)
+    assert "Вечерний брифинг" in evening_pkg.summary_html
 
     # 413 payload limit should trigger compact ref-based retry cleanly
     req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
@@ -784,6 +796,53 @@ async def test_briefing_service_includes_news_and_manual_command(
     assert "[w1]" in first_prompt
     assert "%D1%81" not in first_prompt
     assert curated_retry["world"][0]["image_url"] == "https://example.com/w1.jpg"
+
+    # Curation preserves 6 items (up to 8) per section instead of truncating to 4
+    six_world = [
+        {
+            "ref": f"w{idx}",
+            "title": f"Мировая новость #{idx}",
+            "date": now.strftime("%d.%m"),
+            "summary": f"Факты по событию {idx}.",
+            "source": "Коммерсантъ Мир",
+        }
+        for idx in range(1, 7)
+    ]
+    six_llm = MagicMock()
+    six_llm.chat_completion = AsyncMock(
+        return_value=LLMCompletion(
+            content=json.dumps(
+                {"world": six_world, "russia": [], "city": []}, ensure_ascii=False
+            )
+        )
+    )
+    six_briefing = BriefingService(
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        web_integration=fake_web,
+        llm_client=six_llm,
+        timezone_name="Europe/Moscow",
+        default_city="Moscow",
+    )
+    curated_six = await six_briefing._curate_news_sections(
+        now,
+        "Москва",
+        {
+            "world": [
+                {
+                    "title": f"Новость {idx}",
+                    "source": "Коммерсантъ Мир",
+                    "url": f"https://example.com/w{idx}",
+                    "published_at": now.isoformat(),
+                    "content": f"Текст {idx}",
+                }
+                for idx in range(1, 7)
+            ],
+            "russia": [],
+            "city": [],
+        },
+    )
+    assert len(curated_six["world"]) == 6
 
 
 async def test_notes_service_tool_and_command(

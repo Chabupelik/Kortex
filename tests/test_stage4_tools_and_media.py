@@ -888,3 +888,28 @@ async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
         assert ov_img.format == "PNG"
         assert ov_img.width == 1080
         assert 650 <= ov_img.height <= 1600
+
+    # Pagination: 6 items in one section must split across 2 pages (_p2.png)
+    paginated_issue = NewspaperIssueData(
+        now=datetime(2026, 12, 7, 20, 0, tzinfo=UTC),
+        city_name="Москва",
+        world=[
+            NewsCardItem(
+                title=f"Мировая новость #{idx}",
+                date="07.12",
+                summary="Краткая фактологическая выжимка события для проверки пагинации.",
+                source="РБК",
+                image_bytes=lead_buf.getvalue() if idx == 1 else None,
+            )
+            for idx in range(1, 7)
+        ],
+    )
+    paginated_pages = await renderer.render_issue(paginated_issue)
+    assert [name for name, _ in paginated_pages] == [
+        "kortex_1_world.png",
+        "kortex_1_world_p2.png",
+    ]
+    for _, raw_page in paginated_pages:
+        with Image.open(io.BytesIO(raw_page)) as pg_img:
+            assert pg_img.width == 1080
+            assert pg_img.height <= 2000

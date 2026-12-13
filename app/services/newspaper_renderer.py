@@ -17,6 +17,17 @@ _FONTS_DIR = Path(__file__).resolve().parents[1] / "assets" / "fonts"
 _WIDTH = 1080
 _PAD = 44
 _INNER_W = _WIDTH - _PAD * 2
+_MAX_ITEMS_PER_SECTION = 8
+_ITEMS_PER_PAGE = 4
+
+
+def briefing_edition_label(now: datetime) -> tuple[str, str]:
+    if 5 <= now.hour < 12:
+        return "☀️", "Утренний брифинг"
+    if 12 <= now.hour < 17:
+        return "🌤", "Дневной брифинг"
+    return "🌙", "Вечерний брифинг"
+
 
 _BG_PAPER = (246, 243, 236)
 _CARD_BG = (255, 255, 255)
@@ -404,7 +415,10 @@ class NewspaperRenderer:
         accent = (29, 78, 216)
         draw.rounded_rectangle((_PAD, y + 4, _PAD + 8, y + 42), radius=4, fill=accent)
         draw.text(
-            (_PAD + 22, y), "УТРЕННИЙ БРИФИНГ", font=fonts.section_head, fill=_INK
+            (_PAD + 22, y),
+            briefing_edition_label(data.now)[1].upper(),
+            font=fonts.section_head,
+            fill=_INK,
         )
         sub_label = _clean_text(data.city_name).upper() or "СВОДКА ДНЯ"
         sub_w = _text_width(draw, sub_label, fonts.badge_bold)
@@ -876,21 +890,21 @@ class NewspaperRenderer:
 
         specs: list[tuple[str, str, str, list[NewsCardItem], tuple[int, int, int]]] = [
             (
-                "kortex_1_world.png",
+                "kortex_1_world",
                 "В МИРЕ",
                 "ГЛАВНЫЕ СОБЫТИЯ",
                 issue.world,
                 (29, 78, 216),
             ),
             (
-                "kortex_2_russia.png",
+                "kortex_2_russia",
                 "РОССИЯ",
                 "ФЕДЕРАЛЬНАЯ ПОВЕСТКА",
                 issue.russia,
                 (220, 38, 38),
             ),
             (
-                "kortex_3_city.png",
+                "kortex_3_city",
                 _clean_text(issue.city_name).upper() or "ГОРОД",
                 "МЕСТНАЯ ПОВЕСТКА",
                 issue.city,
@@ -898,11 +912,52 @@ class NewspaperRenderer:
             ),
         ]
 
-        active_specs = [s for s in specs if s[3]]
-        total_pages = len(active_specs)
-        for idx, (filename, title, subtitle, items, accent) in enumerate(
-            active_specs, start=1
-        ):
+        page_jobs: list[
+            tuple[
+                str,
+                str,
+                str,
+                list[NewsCardItem],
+                tuple[int, int, int],
+                int,
+                bool,
+            ]
+        ] = []
+        for base_name, title, subtitle, section_items, accent in specs:
+            capped = section_items[:_MAX_ITEMS_PER_SECTION]
+            if not capped:
+                continue
+            for chunk_idx in range(0, len(capped), _ITEMS_PER_PAGE):
+                chunk = capped[chunk_idx : chunk_idx + _ITEMS_PER_PAGE]
+                page_in_sec = chunk_idx // _ITEMS_PER_PAGE
+                if page_in_sec == 0:
+                    filename = f"{base_name}.png"
+                    page_sub = subtitle
+                else:
+                    filename = f"{base_name}_p{page_in_sec + 1}.png"
+                    page_sub = "ПРОДОЛЖЕНИЕ"
+                page_jobs.append(
+                    (
+                        filename,
+                        title,
+                        page_sub,
+                        chunk,
+                        accent,
+                        chunk_idx + 1,
+                        page_in_sec == 0,
+                    )
+                )
+
+        total_pages = len(page_jobs)
+        for page_num, (
+            filename,
+            title,
+            subtitle,
+            items,
+            accent,
+            start_num,
+            has_lead,
+        ) in enumerate(page_jobs, start=1):
             img_bytes = self._render_single_page(
                 issue=issue,
                 fonts=fonts,
@@ -910,9 +965,11 @@ class NewspaperRenderer:
                 section_subtitle=subtitle,
                 items=items,
                 accent=accent,
-                is_cover_page=(idx == 1),
-                page_num=idx,
+                is_cover_page=(page_num == 1),
+                page_num=page_num,
                 total_pages=total_pages,
+                start_num=start_num,
+                has_lead=has_lead,
             )
             pages.append((filename, img_bytes))
 
@@ -930,14 +987,16 @@ class NewspaperRenderer:
         is_cover_page: bool,
         page_num: int,
         total_pages: int,
+        start_num: int = 1,
+        has_lead: bool = True,
     ) -> bytes:
-        visible_items = items[:4]
+        visible_items = items[:_ITEMS_PER_PAGE]
         lead_img_w = _INNER_W - 48
         decoded_photos: list[Image.Image | None] = [
             _decode_rounded_photo(
                 item.image_bytes,
-                (lead_img_w, 280) if idx == 1 else (200, 152),
-                radius=14 if idx == 1 else 12,
+                (lead_img_w, 280) if (has_lead and idx == 1) else (200, 152),
+                radius=14 if (has_lead and idx == 1) else 12,
             )
             for idx, item in enumerate(visible_items, start=1)
         ]
@@ -958,6 +1017,8 @@ class NewspaperRenderer:
             page_num=page_num,
             total_pages=total_pages,
             paint_images=False,
+            start_num=start_num,
+            has_lead=has_lead,
         )
         canvas = Image.new("RGB", (_WIDTH, total_height), _BG_PAPER)
         self._paint_page(
@@ -973,6 +1034,8 @@ class NewspaperRenderer:
             page_num=page_num,
             total_pages=total_pages,
             paint_images=True,
+            start_num=start_num,
+            has_lead=has_lead,
         )
 
         buf = io.BytesIO()
@@ -994,6 +1057,8 @@ class NewspaperRenderer:
         page_num: int,
         total_pages: int,
         paint_images: bool,
+        start_num: int = 1,
+        has_lead: bool = True,
     ) -> int:
         draw = ImageDraw.Draw(canvas)
         now = issue.now
@@ -1028,15 +1093,15 @@ class NewspaperRenderer:
         )
         y += _line_height(fonts.section_head, extra=14)
 
-        for idx, item in enumerate(items[:4], start=1):
-            is_lead = idx == 1
+        for idx, item in enumerate(items[:_ITEMS_PER_PAGE], start=1):
+            is_lead = has_lead and idx == 1
             y = self._paint_news_card(
                 canvas=canvas,
                 draw=draw,
                 fonts=fonts,
                 item=item,
                 photo=decoded_photos[idx - 1],
-                num=idx,
+                num=start_num + idx - 1,
                 y=y,
                 now=now,
                 accent=accent,

@@ -779,9 +779,9 @@ class WebIntegration:
         city: str,
         *,
         max_age_hours: int = 36,
-        per_section: int = 12,
+        per_section: int = 16,
         enrich: bool = False,
-        max_enrich_per_section: int = 5,
+        max_enrich_per_section: int = 8,
     ) -> dict[str, list[dict[str, Any]]]:
         now = datetime.now(UTC)
 

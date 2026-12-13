@@ -185,7 +185,7 @@ async def briefing_command(
         return
 
     status_msg = await message.answer(
-        "⏳ Собираю утренний выпуск: погода, планы, новости и фото..."
+        "⏳ Собираю выпуск: погода, планы, новости и фото..."
     )
     try:
         pkg = await briefing_service.build_briefing_package_for_user(

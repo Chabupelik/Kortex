@@ -55,7 +55,7 @@ class SchedulerService:
         timezone_name: str = "Europe/Moscow",
         poll_seconds: int = 15,
         morning_digest_enabled: bool = True,
-        morning_digest_cron: str = "0 8 * * *",
+        morning_digest_cron: str = "0 8,20 * * *",
         weather_integration: WeatherIntegration | None = None,
         briefing_service: BriefingService | None = None,
         default_city: str = "Moscow",
