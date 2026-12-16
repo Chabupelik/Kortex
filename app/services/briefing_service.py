@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openai import APIStatusError, RateLimitError
 
+from app.core.config import normalize_user_language
 from app.integrations.weather import (
     WeatherIntegration,
     _fmt_num,
@@ -20,6 +21,7 @@ from app.integrations.weather import (
     build_precip_outlook,
 )
 from app.integrations.web import (
+    _CYRILLIC_RE,
     WebIntegration,
     _normalize_title_key,
     _parse_published_at,
@@ -40,6 +42,53 @@ from app.services.task_service import TaskService
 logger = logging.getLogger(__name__)
 
 _MAX_NEWS_PER_SECTION = 8
+
+
+def _briefing_language_instruction(lang_code: str) -> tuple[str, str]:
+    if lang_code == "ru":
+        return (
+            '- ЯЗЫК ВЫВОДА: пиши ВСЕ поля ("title", "summary", "source") СТРОГО на '
+            "русском языке. Если исходный материал на английском или другом языке — "
+            "переведи заголовок и выжимку на естественный русский язык. "
+            "Запрещено отвечать на английском.",
+            "[Требование: пиши ВСЕ title и summary строго на русском языке.]",
+        )
+    if lang_code == "en":
+        return (
+            '- OUTPUT LANGUAGE: write ALL "title" and "summary" fields strictly in '
+            "English. Translate non-English articles into natural English.",
+            "[Requirement: write ALL title and summary fields strictly in English.]",
+        )
+    return (
+        f'- OUTPUT LANGUAGE: write ALL "title" and "summary" fields strictly in '
+        f"language '{lang_code}'. Translate foreign articles into '{lang_code}'.",
+        f"[Requirement: write ALL title and summary fields strictly in '{lang_code}'.]",
+    )
+
+
+def _is_cyrillic_digest(parsed: dict[str, list[dict[str, Any]]]) -> bool:
+    items = [
+        item
+        for key in ("world", "russia", "city")
+        for item in (parsed.get(key) or [])
+        if isinstance(item, dict) and (item.get("title") or item.get("summary"))
+    ]
+    if not items:
+        return True
+    cyr_count = sum(
+        1
+        for item in items
+        if _CYRILLIC_RE.search(f"{item.get('title') or ''} {item.get('summary') or ''}")
+    )
+    return cyr_count > 0 and cyr_count * 2 >= len(items)
+
+
+def _item_has_cyrillic(item: dict[str, Any]) -> bool:
+    return bool(
+        _CYRILLIC_RE.search(
+            f"{item.get('title') or ''} {item.get('content') or ''} {item.get('summary') or ''}"
+        )
+    )
 
 
 @dataclass(slots=True)
@@ -171,6 +220,7 @@ class BriefingService:
         timezone_name: str = "Europe/Moscow",
         default_city: str = "Moscow",
         renderer: NewspaperRenderer | None = None,
+        user_language: str = "ru",
     ) -> None:
         self._reminder_service = reminder_service
         self._task_service = task_service
@@ -180,6 +230,7 @@ class BriefingService:
         self._tz = self._resolve_timezone(timezone_name)
         self._default_city = default_city
         self._renderer = renderer or NewspaperRenderer()
+        self._user_language = normalize_user_language(user_language)
 
     @staticmethod
     def _resolve_timezone(timezone_name: str) -> tzinfo:
@@ -271,6 +322,9 @@ class BriefingService:
         ref_map: dict[str, dict[str, Any]] = {}
 
         if self._llm is not None:
+            lang_rule, user_lang_reminder = _briefing_language_instruction(
+                self._user_language
+            )
             system_prompt = (
                 f"Ты редактор газеты Kortex Daily на {now.strftime('%d.%m.%Y')}.\n"
                 "Верни ТОЛЬКО валидный JSON вида:\n"
@@ -280,6 +334,7 @@ class BriefingService:
                 '  "city": [...]\n'
                 "}\n\n"
                 "Правила:\n"
+                f"{lang_rule}\n"
                 "- В каждом разделе (world, russia, city) отбери 6–7 самых важных, "
                 "разнообразных и свежих новостей строго по фактам из списка (без жёлтой "
                 "прессы, рекламы и дублей; если свежих достойных материалов меньше — "
@@ -299,11 +354,12 @@ class BriefingService:
                     max_items_per_section=max_per_sec,
                     max_snippet_chars=max_chars,
                 )
+                user_prompt = f"{raw_feed_text}\n\n{user_lang_reminder}"
                 try:
                     completion = await self._llm.chat_completion(
                         messages=[
                             {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": raw_feed_text},
+                            {"role": "user", "content": user_prompt},
                         ],
                         tools=None,
                         temperature=0.3,
@@ -311,6 +367,44 @@ class BriefingService:
                     )
                     parsed = _parse_digest_json(completion.content or "")
                     if parsed and any(parsed.values()):
+                        if self._user_language == "ru" and not _is_cyrillic_digest(
+                            parsed
+                        ):
+                            logger.warning(
+                                "Briefing LLM output was not in Russian despite USER_LANGUAGE=ru; retrying translation"
+                            )
+                            try:
+                                retry_completion = await self._llm.chat_completion(
+                                    messages=[
+                                        {"role": "system", "content": system_prompt},
+                                        {"role": "user", "content": user_prompt},
+                                        {
+                                            "role": "assistant",
+                                            "content": completion.content or "",
+                                        },
+                                        {
+                                            "role": "user",
+                                            "content": (
+                                                "Ты написал новости не на русском языке. "
+                                                "Перепиши ВСЕ поля title и summary строго "
+                                                "НА РУССКОМ ЯЗЫКЕ в том же JSON-формате."
+                                            ),
+                                        },
+                                    ],
+                                    tools=None,
+                                    temperature=0.2,
+                                    response_format={"type": "json_object"},
+                                )
+                                retried = _parse_digest_json(
+                                    retry_completion.content or ""
+                                )
+                                if retried and any(retried.values()):
+                                    parsed = retried
+                            except Exception:
+                                logger.warning(
+                                    "Briefing Russian translation retry failed",
+                                    exc_info=True,
+                                )
                         curated = parsed
                     break
                 except (RateLimitError, APIStatusError) as exc:
@@ -364,8 +458,19 @@ class BriefingService:
                 title = str(raw.get("title") or "").strip()
                 if not title:
                     continue
+                summary = str(raw.get("summary") or "").strip()
+                source = str(raw.get("source") or "Источник").strip()
                 ref = str(raw.get("ref") or "").strip()
                 ref_item = ref_map.get(ref)
+                if (
+                    self._user_language == "ru"
+                    and ref_item is not None
+                    and _item_has_cyrillic(ref_item)
+                    and not _CYRILLIC_RE.search(f"{title} {summary}")
+                ):
+                    title = str(ref_item.get("title") or "").strip() or title
+                    summary = str(ref_item.get("content") or "").strip() or summary
+                    source = str(ref_item.get("source") or source).strip()
                 if ref_item is not None:
                     ref_date = self._format_local_pub(
                         str(ref_item.get("published_at") or "")
@@ -387,19 +492,31 @@ class BriefingService:
                     {
                         "title": title,
                         "date": date_str,
-                        "summary": str(raw.get("summary") or "").strip(),
-                        "source": str(raw.get("source") or "Источник").strip(),
+                        "summary": summary,
+                        "source": source,
                         "image_url": img_url,
                     }
                 )
                 if len(items_out) >= _MAX_NEWS_PER_SECTION:
                     break
-            if not items_out and (news_data.get(key) or []):
+            raw_section = news_data.get(key) or []
+            if (
+                self._user_language == "ru"
+                and items_out
+                and not any(_item_has_cyrillic(it) for it in items_out)
+                and any(_item_has_cyrillic(it) for it in raw_section)
+            ):
+                logger.warning(
+                    "Briefing section '%s' remained non-Russian; falling back to RSS items",
+                    key,
+                )
+                items_out = []
+            if not items_out and raw_section:
                 logger.warning(
                     "LLM omitted section '%s' in briefing, falling back to RSS items",
                     key,
                 )
-                for it in (news_data.get(key) or [])[:_MAX_NEWS_PER_SECTION]:
+                for it in raw_section[:_MAX_NEWS_PER_SECTION]:
                     fallback_title = str(it.get("title") or "").strip()
                     if not fallback_title:
                         continue

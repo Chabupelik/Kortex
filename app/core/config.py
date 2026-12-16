@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Any
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_user_language(value: str | None) -> str:
+    return (value or "").strip().lower() or "ru"
 
 
 class Settings(BaseSettings):
@@ -37,6 +43,7 @@ class Settings(BaseSettings):
 
     tavily_api_key: str = ""
     timezone: str = "Europe/Moscow"
+    user_language: str = "ru"
     default_city: str = "Moscow"
     city_rss_urls: str = ""
     dialog_history_limit: int = 12
@@ -47,6 +54,11 @@ class Settings(BaseSettings):
     morning_digest_enabled: bool = True
     morning_digest_cron: str = "0 8,20 * * *"
     business_trigger_words: str = "кортекс,kortex"
+
+    @field_validator("user_language", mode="before")
+    @classmethod
+    def _validate_user_language(cls, value: Any) -> str:
+        return normalize_user_language(str(value) if value is not None else None)
 
     @property
     def database_url(self) -> str:

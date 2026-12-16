@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from app.core.config import normalize_user_language
+
 logger = logging.getLogger(__name__)
 _CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
 
@@ -365,9 +367,11 @@ class WeatherIntegration:
         self,
         default_city: str = "Moscow",
         timezone_name: str = "Europe/Moscow",
+        user_language: str = "ru",
     ) -> None:
         self._default_city = default_city
         self._timezone_name = timezone_name
+        self._user_language = normalize_user_language(user_language)
 
     async def get_weather(
         self,
@@ -384,7 +388,7 @@ class WeatherIntegration:
                 params={
                     "name": target_city,
                     "count": 1,
-                    "language": "ru",
+                    "language": self._user_language,
                     "format": "json",
                 },
             )

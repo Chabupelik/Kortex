@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import io
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -114,12 +114,13 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
 
     bot.download = AsyncMock(side_effect=_fake_download)
 
+    base_now = datetime.now(UTC)
     # 1. Contact (non-owner 202) tries to invoke Kortex AND attaches screenshot -> 0 LLM calls, 0 downloads
     contact_msg = MagicMock(spec=types.Message)
     contact_msg.bot = bot
     contact_msg.business_connection_id = "bc_1"
     contact_msg.message_id = 10
-    contact_msg.date = datetime(2026, 12, 13, 18, 40, tzinfo=UTC)
+    contact_msg.date = base_now - timedelta(minutes=3)
     contact_msg.from_user = SimpleNamespace(
         id=202,
         is_bot=False,
@@ -151,7 +152,7 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     casual_owner_msg.bot = bot
     casual_owner_msg.business_connection_id = "bc_1"
     casual_owner_msg.message_id = 11
-    casual_owner_msg.date = datetime(2026, 12, 13, 18, 41, tzinfo=UTC)
+    casual_owner_msg.date = base_now - timedelta(minutes=2)
     casual_owner_msg.from_user = SimpleNamespace(
         id=101,
         is_bot=False,
@@ -180,7 +181,7 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     trigger_msg.bot = bot
     trigger_msg.business_connection_id = "bc_1"
     trigger_msg.message_id = 12
-    trigger_msg.date = datetime(2026, 12, 13, 18, 42, tzinfo=UTC)
+    trigger_msg.date = base_now - timedelta(minutes=1)
     trigger_msg.from_user = casual_owner_msg.from_user
     trigger_msg.chat = contact_msg.chat
     trigger_msg.text = "Кортекс, что на скрине?"
@@ -233,7 +234,7 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     bot_echo_msg.bot = bot
     bot_echo_msg.business_connection_id = "bc_1"
     bot_echo_msg.message_id = 13
-    bot_echo_msg.date = datetime(2026, 12, 13, 18, 43, tzinfo=UTC)
+    bot_echo_msg.date = base_now
     bot_echo_msg.from_user = casual_owner_msg.from_user
     bot_echo_msg.sender_business_bot = types.User(
         id=9184706292,
@@ -427,11 +428,12 @@ async def test_business_buffer_syncs_edited_and_deleted_messages() -> None:
         language_code="ru",
     )
 
+    sync_now = datetime.now(UTC)
     contact_msg = MagicMock(spec=types.Message)
     contact_msg.bot = bot
     contact_msg.business_connection_id = "bc_sync"
     contact_msg.message_id = 10
-    contact_msg.date = datetime(2026, 12, 13, 22, 40, tzinfo=UTC)
+    contact_msg.date = sync_now - timedelta(minutes=2)
     contact_msg.from_user = contact_user
     contact_msg.chat = chat
     contact_msg.text = "Встречаемся в 18:00"
@@ -450,7 +452,7 @@ async def test_business_buffer_syncs_edited_and_deleted_messages() -> None:
     trigger_msg.bot = bot
     trigger_msg.business_connection_id = "bc_sync"
     trigger_msg.message_id = 11
-    trigger_msg.date = datetime(2026, 12, 13, 22, 41, tzinfo=UTC)
+    trigger_msg.date = sync_now - timedelta(minutes=1)
     trigger_msg.from_user = owner_user
     trigger_msg.chat = chat
     trigger_msg.text = "Кортекс, во сколько встреча?"
@@ -558,11 +560,12 @@ async def test_business_context_keeps_peer_identity_when_buffer_empty_or_owner_o
         language_code="ru",
     )
 
+    peer_now = datetime.now(UTC)
     first_msg = MagicMock(spec=types.Message)
     first_msg.bot = bot
     first_msg.business_connection_id = "bc_peer"
     first_msg.message_id = 1
-    first_msg.date = datetime(2026, 12, 13, 22, 50, tzinfo=UTC)
+    first_msg.date = peer_now - timedelta(minutes=1)
     first_msg.from_user = owner_user
     first_msg.chat = peer_chat
     first_msg.text = "Кортекс, кто это?"
@@ -593,7 +596,7 @@ async def test_business_context_keeps_peer_identity_when_buffer_empty_or_owner_o
         BusinessBufferedMessage(
             author="Максим (@owner)",
             text="ещё одно моё сообщение",
-            timestamp=datetime(2026, 12, 13, 22, 51, tzinfo=UTC),
+            timestamp=peer_now,
             is_owner=True,
             message_id=2,
         ),

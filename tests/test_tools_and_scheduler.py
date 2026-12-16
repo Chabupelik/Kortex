@@ -910,6 +910,145 @@ async def test_briefing_service_includes_news_and_manual_command(
     assert curated_partial["city"][0]["image_url"] == "https://example.com/c1.jpg"
 
 
+async def test_briefing_enforces_user_language_retry_and_rss_fallback(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    reminder_svc = ReminderService(stage3_session_maker, timezone_name="Europe/Moscow")
+    now = datetime.now(UTC)
+    raw_news = {
+        "world": [
+            {
+                "title": "Саммит в Европе завершён",
+                "source": "Коммерсантъ Мир",
+                "url": "https://example.com/w1",
+                "published_at": now.isoformat(),
+                "content": "Участники согласовали итоговый документ.",
+            }
+        ],
+        "russia": [
+            {
+                "title": "Обмен пленными между РФ и Украиной",
+                "source": "Интерфакс",
+                "url": "https://example.com/r1",
+                "published_at": now.isoformat(),
+                "content": "Стороны провели очередной этап обмена.",
+            }
+        ],
+        "city": [],
+    }
+    english_slop = json.dumps(
+        {
+            "world": [
+                {
+                    "ref": "w1",
+                    "title": "European summit concludes",
+                    "date": now.strftime("%d.%m %H:%M"),
+                    "summary": "Participants agreed on the final document.",
+                    "source": "Коммерсантъ Мир",
+                }
+            ],
+            "russia": [
+                {
+                    "ref": "r1",
+                    "title": "Prisoner exchange took place",
+                    "date": now.strftime("%d.%m %H:%M"),
+                    "summary": "The sides completed the next exchange stage.",
+                    "source": "Интерфакс",
+                }
+            ],
+            "city": [],
+        }
+    )
+    russian_retry = json.dumps(
+        {
+            "world": [
+                {
+                    "ref": "w1",
+                    "title": "Завершился саммит в Европе",
+                    "date": now.strftime("%d.%m %H:%M"),
+                    "summary": "Участники согласовали итоговый документ.",
+                    "source": "Коммерсантъ Мир",
+                }
+            ],
+            "russia": [
+                {
+                    "ref": "r1",
+                    "title": "РФ и Украина провели обмен",
+                    "date": now.strftime("%d.%m %H:%M"),
+                    "summary": "Стороны завершили очередной этап обмена пленными.",
+                    "source": "Интерфакс",
+                }
+            ],
+            "city": [],
+        },
+        ensure_ascii=False,
+    )
+
+    # 1. USER_LANGUAGE=ru -> retries once when LLM responds in English and succeeds in Russian
+    retry_llm = MagicMock()
+    retry_llm.chat_completion = AsyncMock(
+        side_effect=[
+            LLMCompletion(content=english_slop),
+            LLMCompletion(content=russian_retry),
+        ]
+    )
+    ru_briefing = BriefingService(
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        llm_client=retry_llm,
+        timezone_name="Europe/Moscow",
+        default_city="Moscow",
+        user_language="ru",
+    )
+    res_ru = await ru_briefing._curate_news_sections(now, "Москва", raw_news)
+    assert retry_llm.chat_completion.await_count == 2
+    first_sys = retry_llm.chat_completion.await_args_list[0].kwargs["messages"][0][
+        "content"
+    ]
+    assert "СТРОГО на русском языке" in first_sys
+    assert res_ru["russia"][0]["title"] == "РФ и Украина провели обмен"
+
+    # 2. If LLM still responds in English after retry, Russian RSS items are preserved instead
+    stubborn_llm = MagicMock()
+    stubborn_llm.chat_completion = AsyncMock(
+        side_effect=[
+            LLMCompletion(content=english_slop),
+            LLMCompletion(content=english_slop),
+        ]
+    )
+    ru_fallback_briefing = BriefingService(
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        llm_client=stubborn_llm,
+        timezone_name="Europe/Moscow",
+        default_city="Moscow",
+        user_language="ru",
+    )
+    res_preserved = await ru_fallback_briefing._curate_news_sections(
+        now, "Москва", raw_news
+    )
+    assert res_preserved["world"][0]["title"] == "Саммит в Европе завершён"
+    assert res_preserved["russia"][0]["title"] == "Обмен пленными между РФ и Украиной"
+
+    # 3. USER_LANGUAGE=en -> asks for English and passes English items through in 1 call
+    en_llm = MagicMock()
+    en_llm.chat_completion = AsyncMock(return_value=LLMCompletion(content=english_slop))
+    en_briefing = BriefingService(
+        reminder_service=reminder_svc,
+        task_service=task_svc,
+        llm_client=en_llm,
+        timezone_name="Europe/Moscow",
+        default_city="Moscow",
+        user_language="en",
+    )
+    res_en = await en_briefing._curate_news_sections(now, "Moscow", raw_news)
+    assert en_llm.chat_completion.await_count == 1
+    en_sys = en_llm.chat_completion.await_args_list[0].kwargs["messages"][0]["content"]
+    assert "strictly in English" in en_sys
+    assert res_en["russia"][0]["title"] == "Prisoner exchange took place"
+
+
 async def test_notes_service_tool_and_command(
     stage3_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:

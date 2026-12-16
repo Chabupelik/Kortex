@@ -14,7 +14,7 @@ from openai import (
     RateLimitError,
 )
 
-from app.core.config import Settings
+from app.core.config import Settings, normalize_user_language
 from app.schemas.assistant import LLMCompletion, ToolCallInfo
 
 logger = logging.getLogger(__name__)
@@ -172,6 +172,7 @@ class OpenAIClient:
     ) -> None:
         self._chat_model = settings.openai_model
         self._whisper_model = settings.openai_whisper_model
+        self._default_language = normalize_user_language(settings.user_language)
         if client is not None:
             self._clients = [client]
         else:
@@ -320,13 +321,14 @@ class OpenAIClient:
         self,
         audio_bytes: bytes,
         filename: str = "voice.ogg",
-        language: str = "ru",
+        language: str | None = None,
     ) -> str:
+        target_language = normalize_user_language(language or self._default_language)
         transcript = await self._run_with_failover(
             lambda client: client.audio.transcriptions.create(
                 model=self._whisper_model,
                 file=(filename, audio_bytes),
-                language=language,
+                language=target_language,
             )
         )
         return (transcript.text or "").strip()

@@ -18,14 +18,17 @@ def test_settings_properties(test_settings: Settings) -> None:
     assert test_settings.morning_digest_enabled is True
     assert test_settings.morning_digest_cron == "0 8,20 * * *"
     assert test_settings.intent_router_enabled is True
+    assert test_settings.user_language == "ru"
     assert test_settings.openai_api_keys_list == ["sk-test"]
 
     multi_key_settings = Settings(
         bot_token="123:abc",
         openai_api_key=" gsk_one , gsk_two, gsk_one ",
         city_rss_urls=" https://example.com/a.xml , https://example.com/b.xml , https://example.com/a.xml ",
+        user_language=" EN ",
     )
     assert multi_key_settings.openai_api_keys_list == ["gsk_one", "gsk_two"]
+    assert multi_key_settings.user_language == "en"
     assert multi_key_settings.city_rss_urls_list == [
         "https://example.com/a.xml",
         "https://example.com/b.xml",

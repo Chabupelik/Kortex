@@ -30,9 +30,9 @@ class NewsSearchArgs(BaseModel):
         le=30,
         description="How many recent days to cover (default 2 for fresh news)",
     )
-    language: Literal["ru", "en"] = Field(
-        default="ru",
-        description="News feed language ('ru' or 'en')",
+    language: Literal["ru", "en"] | None = Field(
+        default=None,
+        description="News feed language ('ru' or 'en'; defaults to user's configured language)",
     )
     max_results: int = Field(default=5, ge=1, le=8, description="Max results")
 
@@ -71,7 +71,7 @@ def register_web_tools(
             args.query,
             max_results=args.max_results,
             days=args.days,
-            language=args.language,
+            language=args.language or web_integration.user_language,
         )
 
     async def _fetch_url(

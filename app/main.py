@@ -66,10 +66,12 @@ def create_container(
     web_integration = WebIntegration(
         tavily_api_key=cfg.tavily_api_key,
         city_rss_urls=cfg.city_rss_urls_list,
+        user_language=cfg.user_language,
     )
     weather_integration = WeatherIntegration(
         default_city=cfg.default_city,
         timezone_name=cfg.timezone,
+        user_language=cfg.user_language,
     )
     code_runner = CodeRunnerService(timeout_seconds=cfg.python_sandbox_timeout)
 
@@ -95,6 +97,7 @@ def create_container(
         router_model=cfg.openai_router_model,
         task_service=task_service,
         note_service=note_service,
+        user_language=cfg.user_language,
     )
     forward_buffer = ForwardBufferService(timezone_name=cfg.timezone)
     business_buffer = BusinessBufferService(timezone_name=cfg.timezone)
@@ -106,6 +109,7 @@ def create_container(
         llm_client=llm_client,
         timezone_name=cfg.timezone,
         default_city=cfg.default_city,
+        user_language=cfg.user_language,
     )
     return {
         "settings": cfg,

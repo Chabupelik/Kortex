@@ -15,6 +15,7 @@ from openai import BadRequestError, RateLimitError
 from PIL import Image, ImageOps
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import normalize_user_language
 from app.repositories.chat_message_repo import ChatMessageRepository
 from app.schemas.assistant import AssistantReply, LLMCompletion, UserContext
 from app.services.memory_service import MemoryService
@@ -355,6 +356,7 @@ class AssistantService:
         router_model: str = "",
         task_service: TaskService | None = None,
         note_service: NoteService | None = None,
+        user_language: str = "ru",
     ) -> None:
         self._llm = llm_client
         self._timezone_name = timezone_name
@@ -371,6 +373,7 @@ class AssistantService:
         self._router_model = router_model.strip()
         self._task_service = task_service
         self._note_service = note_service
+        self._user_language = normalize_user_language(user_language)
 
     @staticmethod
     def _resolve_timezone(timezone_name: str) -> tzinfo | None:
@@ -392,6 +395,19 @@ class AssistantService:
 
         lines = [
             "Ты Kortex — личный ИИ-ассистент.",
+            (
+                f"Основной язык пользователя: `{self._user_language}`. "
+                "Отвечай, пересказывай новости, статьи и видео, а также формулируй "
+                "заголовки/описания заметок строго на языке `ru` (русском) по умолчанию, "
+                "если пользователь явно не просит другой язык."
+                if self._user_language == "ru"
+                else (
+                    f"Primary user language: `{self._user_language}`. "
+                    f"Reply, summarize news/articles/videos, and write note titles/bodies "
+                    f"in `{self._user_language}` by default unless the user explicitly asks "
+                    "for another language."
+                )
+            ),
             (
                 "Стиль: на «ты», как живой умный собеседник, без официоза и дежурных "
                 "ИИ-извинений (избегай сухих отписок вроде «Прости, не надо было...», "
@@ -990,6 +1006,7 @@ class AssistantService:
         return await self._llm.transcribe_audio(
             audio_bytes=audio_bytes,
             filename=filename,
+            language=self._user_language,
         )
 
     async def handle_voice(

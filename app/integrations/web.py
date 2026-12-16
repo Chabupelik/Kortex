@@ -18,6 +18,8 @@ import trafilatura
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
 
+from app.core.config import normalize_user_language
+
 logger = logging.getLogger(__name__)
 
 _TAVILY_ENDPOINT = "https://api.tavily.com/search"
@@ -377,27 +379,36 @@ def _format_duration_seconds(raw_seconds: Any) -> str:
 
 def _pick_youtube_caption_track(
     tracks: Sequence[dict[str, Any]],
+    *,
+    preferred_lang: str = "ru",
 ) -> dict[str, Any] | None:
     valid = [t for t in tracks if isinstance(t, dict) and t.get("baseUrl")]
     if not valid:
         return None
 
+    pref = normalize_user_language(preferred_lang)
+
     def _priority(track: dict[str, Any]) -> tuple[int, int]:
         lang = str(track.get("languageCode") or "").lower()
         is_asr = str(track.get("kind") or "").lower() == "asr"
+        is_pref = lang == pref or lang.startswith(f"{pref}-")
         is_ru = lang == "ru" or lang.startswith("ru-")
         is_en = lang == "en" or lang.startswith("en-")
-        if is_ru and not is_asr:
+        if is_pref and not is_asr:
             return (0, 0)
-        if is_ru and is_asr:
+        if is_pref and is_asr:
             return (1, 0)
-        if is_en and not is_asr:
+        if is_ru and not is_asr:
             return (2, 0)
-        if is_en and is_asr:
+        if is_ru and is_asr:
             return (3, 0)
-        if not is_asr:
+        if is_en and not is_asr:
             return (4, 0)
-        return (5, 0)
+        if is_en and is_asr:
+            return (5, 0)
+        if not is_asr:
+            return (6, 0)
+        return (7, 0)
 
     return min(valid, key=_priority)
 
@@ -438,11 +449,17 @@ class WebIntegration:
         self,
         tavily_api_key: str = "",
         city_rss_urls: Sequence[str] | None = None,
+        user_language: str = "ru",
     ) -> None:
         self._tavily_api_key = tavily_api_key.strip()
         self._city_rss_urls = [
             url.strip() for url in (city_rss_urls or ()) if url.strip()
         ]
+        self._user_language = normalize_user_language(user_language)
+
+    @property
+    def user_language(self) -> str:
+        return self._user_language
 
     async def search(
         self,
@@ -503,7 +520,7 @@ class WebIntegration:
         use_ru = (
             language == "ru"
             if language in {"ru", "en"}
-            else bool(_CYRILLIC_RE.search(cleaned))
+            else (bool(_CYRILLIC_RE.search(cleaned)) or self._user_language == "ru")
         )
         rss_items = await self._search_google_news_rss(
             cleaned,
@@ -933,7 +950,7 @@ class WebIntegration:
                         clean_city,
                         max_results=per_section,
                         days=2,
-                        language="ru",
+                        language=self._user_language,
                     )
                 except Exception:
                     logger.warning(
@@ -993,8 +1010,13 @@ class WebIntegration:
         )
 
         if not russia_items:
+            fallback_params = (
+                "hl=ru&gl=RU&ceid=RU:ru"
+                if self._user_language == "ru"
+                else "hl=en-US&gl=US&ceid=US:en"
+            )
             fallback_ru = await self.fetch_rss_feed(
-                f"{_GOOGLE_NEWS_RSS_NATION}?hl=ru&gl=RU&ceid=RU:ru",
+                f"{_GOOGLE_NEWS_RSS_NATION}?{fallback_params}",
                 limit=per_section,
             )
             russia_items = _filter_recent_interleaved(
@@ -1032,7 +1054,12 @@ class WebIntegration:
                     _YOUTUBE_INNERTUBE_PLAYER,
                     json={
                         "videoId": video_id,
-                        "context": {"client": _YOUTUBE_ANDROID_CLIENT},
+                        "context": {
+                            "client": {
+                                **_YOUTUBE_ANDROID_CLIENT,
+                                "hl": self._user_language,
+                            }
+                        },
                     },
                     headers={"User-Agent": _YOUTUBE_ANDROID_UA},
                 )
@@ -1051,7 +1078,9 @@ class WebIntegration:
                     tracks = (payload.get("captions") or {}).get(
                         "playerCaptionsTracklistRenderer", {}
                     ).get("captionTracks") or []
-                    track = _pick_youtube_caption_track(tracks)
+                    track = _pick_youtube_caption_track(
+                        tracks, preferred_lang=self._user_language
+                    )
                     if track is not None:
                         base_url = str(track.get("baseUrl") or "")
                         caption_lang = str(track.get("languageCode") or "")
