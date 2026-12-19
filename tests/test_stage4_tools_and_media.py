@@ -419,7 +419,7 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
     mock_client.__aenter__.return_value = mock_client
     mock_client.get = AsyncMock(side_effect=[geo_resp, forecast_resp, geo_resp, forecast_resp])
 
-    with patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client):
+    with patch("app.integrations.weather.client.httpx.AsyncClient", return_value=mock_client):
         full = await weather.get_weather(days=1)
         brief = await weather.format_brief_today()
 
@@ -441,7 +441,7 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
     }
     mock_client.get = AsyncMock(side_effect=[geo_latin, forecast_resp])
     weather_ru = WeatherIntegration(default_city="Казань", timezone_name="Europe/Moscow")
-    with patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client):
+    with patch("app.integrations.weather.client.httpx.AsyncClient", return_value=mock_client):
         _, resolved_city = await weather_ru.get_brief_today_with_city()
     assert resolved_city == "Казань"
     assert "-2.5°C" in brief
@@ -627,8 +627,11 @@ async def test_weather_retries_on_503_and_falls_back_to_met_norway() -> None:
     )
 
     with (
-        patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client),
-        patch("app.integrations.weather.asyncio.sleep", new_callable=AsyncMock) as sleep_mock,
+        patch("app.integrations.weather.client.httpx.AsyncClient", return_value=mock_client),
+        patch(
+            "app.integrations.weather.client.asyncio.sleep",
+            new_callable=AsyncMock,
+        ) as sleep_mock,
     ):
         recovered = await weather.get_weather(days=1)
         fallback = await weather.get_weather(days=1)
