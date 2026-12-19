@@ -94,7 +94,7 @@ async def test_web_search_falls_back_to_ddgs() -> None:
         {"title": "Kortex Docs", "href": "https://example.com", "body": "Snippet"}
     ]
 
-    with patch("app.integrations.web.DDGS", return_value=fake_ddgs_instance):
+    with patch("app.integrations.web.search.DDGS", return_value=fake_ddgs_instance):
         res = await web.search("kortex", max_results=3)
 
     assert res["source"] == "duckduckgo"
@@ -103,7 +103,7 @@ async def test_web_search_falls_back_to_ddgs() -> None:
     from ddgs.exceptions import DDGSException
 
     fake_ddgs_instance.text.side_effect = DDGSException("No results found.")
-    with patch("app.integrations.web.DDGS", return_value=fake_ddgs_instance):
+    with patch("app.integrations.web.search.DDGS", return_value=fake_ddgs_instance):
         empty_res = await web.search("github.com/missing/repo", max_results=3)
     assert empty_res == {"source": "duckduckgo", "results": []}
 
@@ -145,7 +145,7 @@ async def test_web_search_news_uses_google_news_rss_sorted_by_freshness() -> Non
     mock_client.__aenter__.return_value = mock_client
     mock_client.get = AsyncMock(return_value=rss_resp)
 
-    with patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client):
+    with patch("app.integrations.web.news.httpx.AsyncClient", return_value=mock_client):
         res = await web.search_news("Казань", max_results=5, days=2, language="ru")
 
     assert res["source"] == "google_news_rss"
@@ -177,7 +177,7 @@ async def test_web_search_news_falls_back_to_ddgs_news_when_rss_empty() -> None:
 
     with (
         patch.object(web, "_search_google_news_rss", new=AsyncMock(return_value=[])),
-        patch("app.integrations.web.DDGS", return_value=fake_ddgs_instance),
+        patch("app.integrations.web.search.DDGS", return_value=fake_ddgs_instance),
     ):
         res = await web.search_news("Москва", max_results=4, days=2, language="ru")
 
@@ -307,8 +307,8 @@ async def test_fetch_news_digest_filters_fresh_and_aggregates_sections() -> None
     page_client.__aenter__.return_value = page_client
     page_client.get = AsyncMock(return_value=page_resp)
     with (
-        patch("app.integrations.web._validate_public_url", side_effect=lambda u: u) as v_spy,
-        patch("app.integrations.web.httpx.AsyncClient", return_value=page_client),
+        patch("app.integrations.web.client._validate_public_url", side_effect=lambda u: u) as v_spy,
+        patch("app.integrations.web.client.httpx.AsyncClient", return_value=page_client),
     ):
         fetched = await web.fetch_url("github.com/example/repo")
     v_spy.assert_called_once_with("https://github.com/example/repo")
@@ -352,10 +352,10 @@ async def test_web_enrich_news_items_and_download_images() -> None:
 
     with (
         patch(
-            "app.integrations.web._validate_public_url",
+            "app.integrations.web.news._validate_public_url",
             side_effect=lambda u: u,
         ),
-        patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client),
+        patch("app.integrations.web.news.httpx.AsyncClient", return_value=mock_client),
     ):
         enriched = await web.enrich_news_items(items, max_items=3)
         downloaded = await web.download_images([enriched[0]["image_url"]])
@@ -960,8 +960,8 @@ async def test_fetch_url_youtube_extracts_metadata_and_subtitles_and_oembed_fall
     mock_client_cm.__aexit__ = AsyncMock(return_value=False)
 
     with (
-        patch("app.integrations.web._validate_public_url", side_effect=lambda u: u),
-        patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client_cm),
+        patch("app.integrations.web.client._validate_public_url", side_effect=lambda u: u),
+        patch("app.integrations.web.youtube.httpx.AsyncClient", return_value=mock_client_cm),
     ):
         res = await web.fetch_url("https://youtube.com/shorts/6__v0mBSFRw?is=HJN56J-1qNL2ZxFD")
 
@@ -990,8 +990,8 @@ async def test_fetch_url_youtube_extracts_metadata_and_subtitles_and_oembed_fall
     mock_client_fb_cm.__aexit__ = AsyncMock(return_value=False)
 
     with (
-        patch("app.integrations.web._validate_public_url", side_effect=lambda u: u),
-        patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client_fb_cm),
+        patch("app.integrations.web.client._validate_public_url", side_effect=lambda u: u),
+        patch("app.integrations.web.youtube.httpx.AsyncClient", return_value=mock_client_fb_cm),
     ):
         fb_res = await web.fetch_url("https://youtu.be/dQw4w9WgXcQ")
 
