@@ -10,7 +10,7 @@
 
 ## Архитектура
 
-Приложение работает в режиме polling (`app/main.py`) и разделено на слои: `middlewares` → `routers` → `services` → `repositories` → PostgreSQL (`SQLAlchemy Async` + `pgvector`), с внешними интеграциями в `app/integrations/`.
+Приложение работает в режиме polling (`app/main.py`) и разделено на слои: `middlewares` → `filters` → `routers` → `services` → `repositories` → PostgreSQL (`SQLAlchemy Async` + `pgvector`), с централизованными LLM-промптами в `app/core/prompts.py` и внешними интеграциями в `app/integrations/`.
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -22,7 +22,7 @@
 │                    AssistantService (app/services/)                    │
 │  1. Короткая TX: загрузка history (PostgreSQL) + Auto-RAG (pgvector)   │
 │  2. Intent Router (JSON): домены + tool_choice="required" / chat       │
-│  3. Tool Loop (до 8 итераций) + восстановление и расширение при 400    │
+│  3. Tool Loop (до 12 итераций) + восстановление и расширение при 400   │
 │  4. Короткая TX: сохранение user/assistant сообщений в chat_messages   │
 └──────────────┬─────────────────────────────────────────┬───────────────┘
                │                                         │
@@ -41,7 +41,8 @@
 ```
 
 ### Ключевые архитектурные детали
-* **Короткие транзакции БД:** сессии SQLAlchemy открываются только на чтение/запись и закрываются до HTTP-запросов к LLM, поиску или погоде, чтобы долгие сетевые вызовы не держали соединения PostgreSQL.
+* **Короткие транзакции БД:** сессии SQLAlchemy открываются только на чтение/запись и закрываются до HTTP-запросов к LLM, поиску или погоде, чтобы долгие сетевые вызовы не держали соединения PostgreSQL. Пишущие операции используют `session_maker.begin()` для автоматического commit/rollback, а операции чтения — короткий контекст `session_maker()`.
+* **Централизованные промпты:** все системные промпты, правила intent-роутера, подсказки восстановления тулов, дефолтные промпты для медиа, инструкции редактора брифинга и YouTube-fallback собраны в `app/core/prompts.py`.
 * **Локальные эмбеддинги (`FastEmbed`) и память:** векторизация (`intfloat/multilingual-e5-small`, 384 измерения) выполняется локально через ONNX Runtime в отдельном потоке (`asyncio.to_thread`), модель кэшируется в `./data/fastembed` и автоматически выгружается из RAM после простоя (`EMBEDDING_IDLE_UNLOAD_SECONDS=300`) вместе с ограничениями `mem_limit: 512m`, `MALLOC_ARENA_MAX=2` и `OMP_NUM_THREADS=2`.
 * **Ротация ключей API (`OpenAIClient`):** при передаче нескольких ключей через запятую в `OPENAI_API_KEY` используется sticky failover с per-key cooldown по заголовку `retry-after` (или `60` с при `429` и `3600` с при `401`/`403`) и `max_retries=0` на уровне SDK, чтобы не ждать паузу на исчерпанном ключе. Для корректного разделения квот на Groq ключи должны принадлежать **разным** организациям/аккаунтам.
 * **Буферы в памяти:** FSM-состояния (`MemoryStorage`), буфер пересланных сообщений (`ForwardBufferService`), буфер чатов Telegram Business (`BusinessBufferService` с синхронизацией правок/удалений) и задачи `APScheduler` хранятся в RAM процесса бота; после рестарта контейнера временные буферы сбрасываются, а история диалога, память, заметки, напоминания и задачи сохраняются в PostgreSQL.
@@ -55,6 +56,7 @@
 * **Контекст диалога (`chat_messages`):** для каждого пользователя подгружаются последние сообщения в пределах `DIALOG_HISTORY_LIMIT` (`12`) и `DIALOG_HISTORY_MAX_CHARS` (`6000`).
 * **Защита от раздувания истории:** если к запросу приложен длинный текст документа или пачка пересланных сообщений (`extra_context`), в текущий вызов LLM он уходит целиком, а в `chat_messages` сохраняется сжатое превью (до `280` символов), чтобы большие дампы не переотправлялись в следующих вопросах.
 * **Форматирование:** исходящий Markdown конвертируется в Telegram HTML (`answer_html_long`) с автоматической разбивкой длинных сообщений и fallback на plain text при `TelegramBadRequest`.
+* **Настройка языка (`USER_LANGUAGE`):** задаёт основной язык (по умолчанию `ru`) для ответов ассистента, сводок брифинга, поиска новостей, выбора субтитров YouTube и транскрибации Whisper.
 
 ### Долговременная память (`pgvector` + `FastEmbed`)
 * **Вектор + полнотекстовый поиск:** модель `intfloat/multilingual-e5-small` (при отсутствии во встроенном списке `fastembed` регистрируется автоматически через `TextEmbedding.add_custom_model` с `PoolingType.MEAN` и `onnx/model.onnx`) пишет 384-мерные векторы в таблицу `memories` с индексом HNSW (`vector_cosine_ops`, `m=16`, `ef_construction=64`).
@@ -74,7 +76,7 @@
 |---|---|---|
 | `memory` | `save_memory`, `search_memory`, `update_memory`, `delete_memory` | Сохранение, гибридный поиск, обновление с перевекторизацией и удаление фактов |
 | `notes` | `manage_notes` | Структурированные заметки/идеи (заголовок ИИ + выжимка), опциональная привязка `task_id`, выборка по задаче (`task_id` / `0` для непривязанных), перепривязка/отвязка через `update` |
-| `tasks` | `manage_tasks` | Добавление, список (`pending`/`done`/`all` с `notes_count`), обновление по `#id`, закрытие и удаление задач |
+| `tasks` | `manage_tasks` | Добавление, список (`pending`/`done`/`all` с `notes_count`), обновление по `#id`, закрытие и удаление задач (включая батчи `titles=[...]` / `task_ids=[...]`) |
 | `reminders` | `set_reminder`, `manage_reminders` | Одноразовые (`delay_minutes`, `run_at`), cron-напоминания (`repeat_cron`), список и отмена |
 | `web` | `web_search`, `search_news`, `fetch_url`, `get_weather` | Поиск (`Tavily` → `DuckDuckGo`), свежие новости (`Google News RSS` / `Tavily` / `ddgs.news`), чтение URL (`trafilatura`) и метаданных/субтитров YouTube, погода (`Open-Meteo` / `MET Norway`) |
 | `python` | `run_python` | Изолированный запуск Python для точной математики, дат и парсинга |
@@ -96,9 +98,9 @@
 * **Документы (`app/utils/documents.py`):** извлекает текст из `.pdf` (`pypdf`), `.docx` (`python-docx`, абзацы и таблицы), `.pptx` (stdlib `zipfile` + `ElementTree` по слайдам), `.xlsx`/`.xlsm` (`openpyxl`, `read_only=True`) и текстовых/код-файлов (`.txt`, `.md`, `.log`, `.py`, `.js`, `.ts`, `.json`, `.yaml`, `.sql`, `.env` и др., кодировки `utf-8`/`cp1251`/`latin-1`) с лимитом `5500` символов.
 * **Пересланные пачки (`ForwardBufferService`):** объединяет серии пересланных сообщений (текст, подписи, транскрибированный голос, фото, документы, метки видео/стикеров) с задержкой debounce `1.0` с (TTL `900` с, макс. `6000` символов и `3` изображения) и предлагает кнопки **«🧠 Разобрать сейчас»** / **«✖️ Отмена»** — либо автоматически прикрепляет собранную пачку к следующему твоему тексту, голосу или фото.
 
-### Чаты Telegram Business (`BusinessBufferService` + `app/routers/business.py`)
-* **Жёсткий фильтр владельца и префиксов:** доступ на уровне `business_connection` проверяется по `ALLOWED_USER_IDS`; бот реагирует только на явные префиксы из `BUSINESS_TRIGGER_WORDS` (по умолчанию `кортекс,kortex`) или `@bot_username` от владельца — обычные реплики и обращения собеседника не расходуют токены LLM.
-* **Живой буфер контекста и синхронизация:** хранит до `20` последних сообщений на чат (TTL `2` ч), включая собственные ответы Kortex, лениво скачивает до `3` свежих скриншотов только при вызове, всегда сохраняет идентификатор собеседника `display_name (@username)` (даже если буфер пуст или в нём только сообщения владельца) и синхронизируется по `edited_business_message` и `deleted_business_messages`.
+### Чаты Telegram Business (`BusinessChatService` + `BusinessBufferService`)
+* **Жёсткий фильтр владельца и префиксов:** `ValidBusinessMessageFilter` отсекает ботов и self-echo до входа в хендлер. Доступ на уровне `business_connection` проверяется по `ALLOWED_USER_IDS`; бот реагирует только на явные префиксы из `BUSINESS_TRIGGER_WORDS` (по умолчанию `кортекс,kortex`) или `@bot_username` от владельца — обычные реплики и обращения собеседника не расходуют токены LLM.
+* **Живой буфер контекста и синхронизация:** хранит до `20` последних сообщений на чат (TTL `24 ч`), включая собственные ответы Kortex, лениво скачивает до `3` свежих скриншотов только при вызове, всегда сохраняет идентификатор собеседника `display_name (@username)` (даже если буфер пуст или в нём только сообщения владельца) и синхронизируется по `edited_business_message` и `deleted_business_messages`.
 * **Изоляция и оформление:** отправляет статус `<b>🤖 Kortex</b> · <i>⏳ думаю…</i>` с заменой на брендированную цитату, изолирует контекст от основной истории ЛС (`use_dialog_history=False`) и защищён от prompt-injection из реплик собеседника.
 
 ### Команды бота
@@ -132,19 +134,20 @@
 ```text
 .
 ├── app/
-│   ├── core/            # Конфигурация (Settings на pydantic-settings)
+│   ├── core/            # Конфигурация (Settings на pydantic-settings) и централизованные промпты (prompts.py)
 │   ├── db/              # AsyncEngine и async_session_maker (PostgreSQL)
 │   ├── embeddings/      # LocalEmbeddingService (FastEmbed + кастомные E5 + auto-unload)
+│   ├── filters/         # Фильтры Aiogram (HasUserFilter, NoteQueryFilter, ValidBusinessMessageFilter)
 │   ├── integrations/    # OpenAIClient (failover ключей), WebIntegration (+ YouTube), WeatherIntegration
 │   ├── keyboards/       # Inline-кнопки для пачек пересланных сообщений
 │   ├── middlewares/     # AccessMiddleware (allowlist) и TypingMiddleware
 │   ├── models/          # SQLAlchemy-модели (ChatMessage, Memory, Note, Task, Reminder)
 │   ├── repositories/    # Доступ к БД + гибридный поиск (PostgreSQL FTS+Vector / SQLite fallback)
-│   ├── routers/         # Хендлеры команд (common.py), чата, callback и Telegram Business (business.py)
+│   ├── routers/         # Тонкие роутеры: common, notes, tasks, reminders, briefing, callbacks, business, chat
 │   ├── schemas/         # DTO и схемы ответа ассистента
-│   ├── services/        # AssistantService (+ Intent Router), Briefing/NewspaperRenderer/Memory/Note/Task/Reminder/Scheduler/Sandbox/ForwardBuffer/BusinessBuffer
+│   ├── services/        # AssistantService (+ Intent Router), Chat/BusinessChat/Briefing/NewspaperRenderer/Memory/Note/Task/Reminder/Scheduler/Sandbox/ForwardBuffer/BusinessBuffer
 │   ├── tools/           # ToolRegistry и регистрация 13 инструментов по 6 доменам
-│   └── utils/           # Парсеры документов, Markdown -> Telegram HTML, конвертация таймзон
+│   └── utils/           # Парсеры документов, HTML-форматтеры и склонения, Markdown -> Telegram HTML, доставка брифинга, конвертация таймзон
 ├── migrations/          # Миграции Alembic (0001_initial_schema, 0002_add_notes_table, 0003_link_notes_to_tasks)
 ├── tests/               # Модульные и интеграционные тесты (моки + SQLite + проверка SQL)
 ├── .github/workflows/   # CI/CD: ruff + mypy + pytest → Docker build → SSH деплой → уведомление в TG

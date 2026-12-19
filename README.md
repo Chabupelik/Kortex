@@ -10,7 +10,7 @@ Bot access is restricted to an explicit Telegram ID allowlist (`ALLOWED_USER_IDS
 
 ## Architecture
 
-The application runs in polling mode (`app/main.py`) and is structured into layers: `middlewares` → `routers` → `services` → `repositories` → PostgreSQL (`SQLAlchemy Async` + `pgvector`), with external integrations in `app/integrations/`.
+The application runs in polling mode (`app/main.py`) and is structured into layers: `middlewares` → `filters` → `routers` → `services` → `repositories` → PostgreSQL (`SQLAlchemy Async` + `pgvector`), with centralized LLM prompts in `app/core/prompts.py` and external integrations in `app/integrations/`.
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -22,7 +22,7 @@ The application runs in polling mode (`app/main.py`) and is structured into laye
 │                    AssistantService (app/services/)                    │
 │  1. Short TX: load history (PostgreSQL) + Auto-RAG (pgvector)          │
 │  2. Intent Router (JSON): domains + tool_choice="required" / chat      │
-│  3. Tool Loop (up to 8 steps) + recovery & schema expansion on 400     │
+│  3. Tool Loop (up to 12 steps) + recovery & schema expansion on 400    │
 │  4. Short TX: persist user/assistant messages to chat_messages         │
 └──────────────┬─────────────────────────────────────────┬───────────────┘
                │                                         │
@@ -41,7 +41,8 @@ The application runs in polling mode (`app/main.py`) and is structured into laye
 ```
 
 ### Key Architectural Details
-* **Short DB Transactions:** SQLAlchemy sessions are opened solely for reads/writes and closed before making HTTP requests to the LLM, search, or weather APIs so long network calls never hold PostgreSQL connections.
+* **Short DB Transactions:** SQLAlchemy sessions are opened solely for reads/writes and closed before making HTTP requests to the LLM, search, or weather APIs so long network calls never hold PostgreSQL connections. Write operations use `session_maker.begin()` for automatic commit/rollback, while read-only calls use short `session_maker()` contexts.
+* **Centralized Prompts:** All system prompts, intent-router rules, tool-recovery hints, default media prompts, briefing editor instructions, and YouTube fallback instructions live in `app/core/prompts.py`.
 * **Local Embeddings (`FastEmbed`) & Memory Footprint:** Vectorization (`intfloat/multilingual-e5-small`, 384 dimensions) runs locally via ONNX Runtime on a worker thread (`asyncio.to_thread`), cached in `./data/fastembed`, and automatically unloads after idle time (`EMBEDDING_IDLE_UNLOAD_SECONDS=300`) to keep RAM usage low alongside `mem_limit: 512m`, `MALLOC_ARENA_MAX=2`, and `OMP_NUM_THREADS=2`.
 * **API Key Rotation (`OpenAIClient`):** When multiple comma-separated keys are passed in `OPENAI_API_KEY`, the client uses sticky failover with per-key cooldowns based on the `retry-after` header (or `60s` on `429` and `3600s` on `401`/`403`) and `max_retries=0` at the SDK level to avoid stalling on an exhausted key. For proper quota isolation on Groq, keys must belong to **separate** organizations/accounts.
 * **In-Memory Buffers:** FSM state (`MemoryStorage`), the forwarded-message buffer (`ForwardBufferService`), the Telegram Business chat buffer (`BusinessBufferService` with edit/delete sync), and `APScheduler` jobs live in process RAM; transient chat buffers reset on container restart, while dialog history, memories, notes, reminders, and tasks are persisted in PostgreSQL.
@@ -55,6 +56,7 @@ The application runs in polling mode (`app/main.py`) and is structured into laye
 * **Dialog Context (`chat_messages`):** Recent messages per user are loaded within `DIALOG_HISTORY_LIMIT` (`12`) and `DIALOG_HISTORY_MAX_CHARS` (`6000`).
 * **History Bloat Protection:** When a long document or forwarded message batch (`extra_context`) is attached to a request, the full payload is sent to the current LLM call while `chat_messages` stores only a compact preview (up to `280` chars) so large dumps are not resent on subsequent turns.
 * **Formatting:** Outgoing Markdown is converted to Telegram HTML (`answer_html_long`) with automatic splitting of long messages and plain-text fallback on `TelegramBadRequest`.
+* **Language Configuration (`USER_LANGUAGE`):** Configures the primary language (default `ru`) for assistant replies, daily briefing summaries, news queries, YouTube caption selection, and Whisper transcription.
 
 ### Long-Term Memory (`pgvector` + `FastEmbed`)
 * **Vector + Full-Text Search:** The `intfloat/multilingual-e5-small` model (auto-registered via `TextEmbedding.add_custom_model` with `PoolingType.MEAN` and `onnx/model.onnx` if absent from `fastembed`'s built-in list) stores 384-dimensional vectors in the `memories` table indexed with HNSW (`vector_cosine_ops`, `m=16`, `ef_construction=64`).
@@ -74,7 +76,7 @@ For text, voice, document, and image-caption requests when `INTENT_ROUTER_ENABLE
 |---|---|---|
 | `memory` | `save_memory`, `search_memory`, `update_memory`, `delete_memory` | Saving, hybrid search, updating with re-vectorization, and deleting personal facts |
 | `notes` | `manage_notes` | Structured notes/ideas (concise AI title + body), optional `task_id` linking, filtering by task (`task_id` / `0` for unlinked), and relinking/unlinking via `update` |
-| `tasks` | `manage_tasks` | Adding, listing (`pending`/`done`/`all` with `notes_count`), updating by `#id`, completing, and deleting tasks |
+| `tasks` | `manage_tasks` | Adding, listing (`pending`/`done`/`all` with `notes_count`), updating by `#id`, completing, and deleting tasks (including batch `titles=[...]` / `task_ids=[...]`) |
 | `reminders` | `set_reminder`, `manage_reminders` | One-off (`delay_minutes`, `run_at`), cron reminders (`repeat_cron`), listing, and cancellation |
 | `web` | `web_search`, `search_news`, `fetch_url`, `get_weather` | Web search (`Tavily` → `DuckDuckGo`), fresh news (`Google News RSS` / `Tavily` / `ddgs.news`), reading URLs (`trafilatura`) & YouTube metadata/subtitles, weather (`Open-Meteo` / `MET Norway`) |
 | `python` | `run_python` | Isolated Python execution for exact math, dates, and parsing |
@@ -96,9 +98,9 @@ Tool outputs are capped at `TOOL_RESULT_MAX_CHARS` (`2800`), and system errors a
 * **Documents (`app/utils/documents.py`):** Extracts text from `.pdf` (`pypdf`), `.docx` (`python-docx`, paragraphs and tables), `.pptx` (stdlib `zipfile` + `ElementTree` per slide), `.xlsx`/`.xlsm` (`openpyxl`, `read_only=True`), and plain-text/code files (`.txt`, `.md`, `.log`, `.py`, `.js`, `.ts`, `.json`, `.yaml`, `.sql`, `.env`, etc., `utf-8`/`cp1251`/`latin-1`) capped at `5500` chars.
 * **Forwarded Batches (`ForwardBufferService`):** Groups bursts of forwarded messages (text, captions, transcribed voice, photos, documents, video/sticker tags) with a `1.0s` debounce (TTL `900s`, max `6000` chars and `3` images) and offers **"🧠 Разобрать сейчас"** / **"✖️ Отмена"** inline buttons — or automatically attaches the collected batch to your next text, voice, or photo message.
 
-### Telegram Business Chats (`BusinessBufferService` + `app/routers/business.py`)
-* **Strict Owner & Prefix Gate:** Authorized via `ALLOWED_USER_IDS` on `business_connection`; the bot only triggers on explicit prefixes configured in `BUSINESS_TRIGGER_WORDS` (default `кортекс,kortex`) or `@bot_username` from the owner — casual messages and messages from the peer never trigger LLM calls.
-* **Live Rolling Context & Sync:** Buffers up to `20` recent messages per chat (TTL `2h`) including Kortex's own replies, lazily downloads up to `3` recent screenshots only when triggered, always preserves the peer's `display_name (@username)` even when the buffer is empty or owner-only, and stays in sync on `edited_business_message` and `deleted_business_messages`.
+### Telegram Business Chats (`BusinessChatService` + `BusinessBufferService`)
+* **Strict Owner & Prefix Gate:** `ValidBusinessMessageFilter` drops bots and self-echoes before entering the handler. Connections are authorized via `ALLOWED_USER_IDS` on `business_connection`; the bot only triggers on explicit prefixes configured in `BUSINESS_TRIGGER_WORDS` (default `кортекс,kortex`) or `@bot_username` from the owner — casual messages and messages from the peer never trigger LLM calls.
+* **Live Rolling Context & Sync:** Buffers up to `20` recent messages per chat (TTL `24h`) including Kortex's own replies, lazily downloads up to `3` recent screenshots only when triggered, always preserves the peer's `display_name (@username)` even when the buffer is empty or owner-only, and stays in sync on `edited_business_message` and `deleted_business_messages`.
 * **Isolation & Presentation:** Shows typing/thinking feedback (`<b>🤖 Kortex</b> · <i>⏳ думаю…</i>`) edited into branded blockquote replies, isolates `use_dialog_history=False` from private bot dialog history, and blocks prompt-injection attempts from the peer.
 
 ### Bot Commands
@@ -132,19 +134,20 @@ Six core commands are registered in the Telegram menu on startup (`bot.set_my_co
 ```text
 .
 ├── app/
-│   ├── core/            # Configuration (Settings via pydantic-settings)
+│   ├── core/            # Configuration (Settings via pydantic-settings) and centralized prompts (prompts.py)
 │   ├── db/              # AsyncEngine and async_session_maker (PostgreSQL)
 │   ├── embeddings/      # LocalEmbeddingService (FastEmbed + custom E5 + idle unload)
+│   ├── filters/         # Aiogram filters (HasUserFilter, NoteQueryFilter, ValidBusinessMessageFilter)
 │   ├── integrations/    # OpenAIClient (key failover), WebIntegration (+ YouTube), WeatherIntegration
 │   ├── keyboards/       # Inline keyboards for forwarded-message batches
 │   ├── middlewares/     # AccessMiddleware (allowlist) and TypingMiddleware
 │   ├── models/          # SQLAlchemy models (ChatMessage, Memory, Note, Task, Reminder)
 │   ├── repositories/    # DB access + hybrid search (PostgreSQL FTS+Vector / SQLite fallback)
-│   ├── routers/         # Handlers for commands (common.py), chat, callbacks, and Telegram Business (business.py)
+│   ├── routers/         # Thin routers: common, notes, tasks, reminders, briefing, callbacks, business, chat
 │   ├── schemas/         # DTOs and assistant response schemas
-│   ├── services/        # AssistantService (+ Intent Router), Briefing/NewspaperRenderer/Memory/Note/Task/Reminder/Scheduler/Sandbox/ForwardBuffer/BusinessBuffer
+│   ├── services/        # AssistantService (+ Intent Router), Chat/BusinessChat/Briefing/NewspaperRenderer/Memory/Note/Task/Reminder/Scheduler/Sandbox/ForwardBuffer/BusinessBuffer
 │   ├── tools/           # ToolRegistry and registration of 13 tools across 6 domains
-│   └── utils/           # Document parsers, Markdown -> Telegram HTML, timezone conversion
+│   └── utils/           # Document parsers, HTML formatters & pluralization, Markdown -> Telegram HTML, briefing delivery, timezone conversion
 ├── migrations/          # Alembic migrations (0001_initial_schema, 0002_add_notes_table, 0003_link_notes_to_tasks)
 ├── tests/               # Unit and integration tests (mocks + SQLite + SQL assertions)
 ├── .github/workflows/   # CI/CD: ruff + mypy + pytest → Docker build → SSH deploy → TG notification
