@@ -96,7 +96,6 @@ class MemoryRepository(BaseRepository[Memory]):
             entry.category = category
         if tags is not None:
             entry.tags = tags
-        await self.flush()
         return entry
 
     async def delete_memory(self, user_id: int, memory_id: int) -> bool:

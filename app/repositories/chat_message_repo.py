@@ -36,7 +36,6 @@ class ChatMessageRepository(BaseRepository[ChatMessage]):
     ) -> ChatMessage:
         msg = ChatMessage(user_id=user_id, role=role, content=content)
         self.add(msg)
-        await self.flush()
         return msg
 
     async def clear_history(self, user_id: int) -> int:

@@ -84,7 +84,6 @@ class NoteRepository(BaseRepository[Note]):
         if update_task_id:
             note.task_id = task_id
         note.updated_at = datetime.now(UTC)
-        await self.flush()
         return note
 
     async def count_notes_by_task_ids(

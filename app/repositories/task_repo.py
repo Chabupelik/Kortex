@@ -55,7 +55,6 @@ class TaskRepository(BaseRepository[Task]):
             return None
         task.status = "done"
         task.completed_at = datetime.now(UTC)
-        await self.flush()
         return task
 
     async def update_task(
@@ -80,7 +79,6 @@ class TaskRepository(BaseRepository[Task]):
             task.project = project
         if update_deadline:
             task.deadline = deadline
-        await self.flush()
         return task
 
     async def get_task(self, user_id: int, task_id: int) -> Task | None:
