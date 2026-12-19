@@ -34,7 +34,7 @@ class TaskRepository(BaseRepository[Task]):
         user_id: int,
         project: str | None = None,
         status: str | None = "pending",
-        limit: int = 20,
+        limit: int = 50,
     ) -> list[Task]:
         stmt = select(Task).where(Task.user_id == user_id)
         if status and status != "all":

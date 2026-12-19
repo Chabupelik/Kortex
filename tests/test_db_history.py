@@ -15,6 +15,7 @@ from app.routers.chat import handle_text_message
 from app.routers.common import clear_command
 from app.schemas.assistant import LLMCompletion
 from app.services.assistant_service import AssistantService
+from app.services.chat_service import ChatService
 
 
 class _StubLLMClient:
@@ -147,14 +148,14 @@ async def test_chat_and_clear_command_with_short_sessions(
     msg.text = "Привет, запомни это"
     msg.answer = AsyncMock()
 
-    await handle_text_message(msg, service)
+    await handle_text_message(msg, msg.from_user, ChatService(service))
     msg.answer.assert_awaited_once()
 
     clear_msg = MagicMock(spec=types.Message)
     clear_msg.from_user = SimpleNamespace(id=101)
     clear_msg.answer = AsyncMock()
 
-    await clear_command(clear_msg, service)
+    await clear_command(clear_msg, clear_msg.from_user, service)
     assert "удалено сообщений: <b>2</b>" in clear_msg.answer.await_args.args[0]
 
 

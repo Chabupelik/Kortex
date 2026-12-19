@@ -46,17 +46,15 @@ class MemoryService:
         clean_tags = [t.strip()[:64] for t in (tags or []) if t.strip()]
         vector = await self._embedder.embed_passage(cleaned)
 
-        async with self._session_maker() as session:
+        async with self._session_maker.begin() as session:
             repo = MemoryRepository(session)
-            entry = await repo.add_memory(
+            return await repo.add_memory(
                 user_id=user_id,
                 content=cleaned,
                 category=clean_category,
                 tags=clean_tags,
                 embedding=vector,
             )
-            await session.commit()
-            return entry
 
     async def search_memories(
         self,
@@ -162,9 +160,9 @@ class MemoryService:
         )
         vector = await self._embedder.embed_passage(cleaned)
 
-        async with self._session_maker() as session:
+        async with self._session_maker.begin() as session:
             repo = MemoryRepository(session)
-            entry = await repo.update_memory(
+            return await repo.update_memory(
                 user_id=user_id,
                 memory_id=memory_id,
                 content=cleaned,
@@ -172,12 +170,8 @@ class MemoryService:
                 category=clean_category,
                 tags=clean_tags,
             )
-            await session.commit()
-            return entry
 
     async def delete_memory(self, user_id: int, memory_id: int) -> bool:
-        async with self._session_maker() as session:
+        async with self._session_maker.begin() as session:
             repo = MemoryRepository(session)
-            deleted = await repo.delete_memory(user_id=user_id, memory_id=memory_id)
-            await session.commit()
-            return deleted
+            return await repo.delete_memory(user_id=user_id, memory_id=memory_id)

@@ -23,6 +23,8 @@ from app.routers import setup_routers
 from app.services.assistant_service import AssistantService, LLMClientProtocol
 from app.services.briefing_service import BriefingService
 from app.services.business_buffer_service import BusinessBufferService
+from app.services.business_chat_service import BusinessChatService
+from app.services.chat_service import ChatService
 from app.services.code_runner_service import CodeRunnerService
 from app.services.forward_buffer_service import ForwardBufferService
 from app.services.memory_service import MemoryService
@@ -101,6 +103,15 @@ def create_container(
     )
     forward_buffer = ForwardBufferService(timezone_name=cfg.timezone)
     business_buffer = BusinessBufferService(timezone_name=cfg.timezone)
+    chat_service = ChatService(
+        assistant_service=assistant_service,
+        forward_buffer=forward_buffer,
+    )
+    business_chat_service = BusinessChatService(
+        assistant_service=assistant_service,
+        business_buffer=business_buffer,
+        settings=cfg,
+    )
     briefing_service = BriefingService(
         reminder_service=reminder_service,
         task_service=task_service,
@@ -126,6 +137,8 @@ def create_container(
         "assistant_service": assistant_service,
         "forward_buffer": forward_buffer,
         "business_buffer": business_buffer,
+        "chat_service": chat_service,
+        "business_chat_service": business_chat_service,
         "briefing_service": briefing_service,
     }
 

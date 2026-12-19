@@ -11,6 +11,7 @@ from aiogram.enums import ParseMode
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
+from app.filters import ValidBusinessMessageFilter
 from app.routers.business import (
     handle_business_connection,
     handle_business_message,
@@ -24,7 +25,17 @@ from app.services.business_buffer_service import (
     BusinessBufferService,
     extract_business_trigger,
 )
+from app.services.business_chat_service import BusinessChatService
 from app.tools.registry import ToolContext, ToolRegistry
+
+
+async def _dispatch_business_message(
+    msg: types.Message,
+    business_chat: BusinessChatService,
+) -> None:
+    res = await ValidBusinessMessageFilter()(msg)
+    if isinstance(res, dict):
+        await handle_business_message(msg, res["user"], res["conn_id"], business_chat)
 
 
 def test_extract_business_trigger_strict_ru_en_and_no_false_positives() -> None:
@@ -57,7 +68,6 @@ def test_extract_business_trigger_strict_ru_en_and_no_false_positives() -> None:
         == "помоги"
     )
 
-    # Must NEVER fire mid-sentence or on inflected forms / ordinary chat
     assert (
         extract_business_trigger("вчера пилил kortex", bot_username=bot_uname) is None
     )
@@ -86,18 +96,19 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     )
     buffer = BusinessBufferService(timezone_name="Europe/Moscow")
 
-    conn = MagicMock(spec=types.BusinessConnection)
-    conn.id = "bc_1"
-    conn.user = SimpleNamespace(id=101, username="owner")
-    conn.is_enabled = True
-    conn.can_reply = True
-    await handle_business_connection(conn, buffer, cfg)
-
     assistant = MagicMock(spec=AssistantService)
     assistant.generate_reply = AsyncMock(
         return_value=SimpleNamespace(text="На скрине ошибка соединения с Postgres.")
     )
     assistant.handle_document = AsyncMock()
+    business_chat = BusinessChatService(assistant, buffer, cfg)
+
+    conn = MagicMock(spec=types.BusinessConnection)
+    conn.id = "bc_1"
+    conn.user = SimpleNamespace(id=101, username="owner")
+    conn.is_enabled = True
+    conn.can_reply = True
+    await handle_business_connection(conn, business_chat)
 
     bot = MagicMock(spec=Bot)
     bot.id = 9184706292
@@ -115,7 +126,6 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     bot.download = AsyncMock(side_effect=_fake_download)
 
     base_now = datetime.now(UTC)
-    # 1. Contact (non-owner 202) tries to invoke Kortex AND attaches screenshot -> 0 LLM calls, 0 downloads
     contact_msg = MagicMock(spec=types.Message)
     contact_msg.bot = bot
     contact_msg.business_connection_id = "bc_1"
@@ -142,12 +152,11 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     contact_msg.reply_to_message = None
     contact_msg.answer = AsyncMock()
 
-    await handle_business_message(contact_msg, assistant, buffer, cfg)
+    await _dispatch_business_message(contact_msg, business_chat)
     assistant.generate_reply.assert_not_awaited()
     contact_msg.answer.assert_not_awaited()
     bot.download.assert_not_awaited()
 
-    # 2. Owner (101) mentions word mid-sentence -> 0 LLM calls
     casual_owner_msg = MagicMock(spec=types.Message)
     casual_owner_msg.bot = bot
     casual_owner_msg.business_connection_id = "bc_1"
@@ -172,11 +181,10 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     casual_owner_msg.reply_to_message = None
     casual_owner_msg.answer = AsyncMock()
 
-    await handle_business_message(casual_owner_msg, assistant, buffer, cfg)
+    await _dispatch_business_message(casual_owner_msg, business_chat)
     assistant.generate_reply.assert_not_awaited()
     casual_owner_msg.answer.assert_not_awaited()
 
-    # 3. Owner (101) addresses Kortex directly -> triggers once, injects context + recent screenshot, replies in same chat
     trigger_msg = MagicMock(spec=types.Message)
     trigger_msg.bot = bot
     trigger_msg.business_connection_id = "bc_1"
@@ -197,7 +205,7 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     status_msg.edit_text = AsyncMock()
     trigger_msg.answer = AsyncMock(return_value=status_msg)
 
-    await handle_business_message(trigger_msg, assistant, buffer, cfg)
+    await _dispatch_business_message(trigger_msg, business_chat)
 
     assistant.generate_reply.assert_awaited_once()
     call_args = assistant.generate_reply.await_args
@@ -228,7 +236,6 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     ctx_after = buffer.format_context("bc_1", 5001)
     assert "[Kortex]: На скрине ошибка соединения с Postgres." in ctx_after
 
-    # 4. Self-echo from sender_business_bot must be ignored without buffering or calling LLM
     assistant.generate_reply.reset_mock()
     bot_echo_msg = MagicMock(spec=types.Message)
     bot_echo_msg.bot = bot
@@ -246,7 +253,7 @@ async def test_business_message_ignores_non_owner_buffers_context_and_downloads_
     bot_echo_msg.text = "Кортекс, эхо"
     bot_echo_msg.answer = AsyncMock()
 
-    await handle_business_message(bot_echo_msg, assistant, buffer, cfg)
+    await _dispatch_business_message(bot_echo_msg, business_chat)
     assistant.generate_reply.assert_not_awaited()
     bot_echo_msg.answer.assert_not_awaited()
     assert "эхо" not in buffer.format_context("bc_1", 5001)
@@ -260,12 +267,16 @@ async def test_business_message_blocks_unauthorized_connection() -> None:
     )
     buffer = BusinessBufferService(timezone_name="Europe/Moscow")
 
+    assistant = MagicMock(spec=AssistantService)
+    assistant.generate_reply = AsyncMock()
+    business_chat = BusinessChatService(assistant, buffer, cfg)
+
     stranger_conn = MagicMock(spec=types.BusinessConnection)
     stranger_conn.id = "bc_stranger"
     stranger_conn.user = SimpleNamespace(id=999, username="stranger")
     stranger_conn.is_enabled = True
     stranger_conn.can_reply = True
-    await handle_business_connection(stranger_conn, buffer, cfg)
+    await handle_business_connection(stranger_conn, business_chat)
     assert buffer.get_connection_info("bc_stranger") is None
 
     bot = MagicMock(spec=Bot)
@@ -277,8 +288,6 @@ async def test_business_message_blocks_unauthorized_connection() -> None:
             can_reply=True,
         )
     )
-    assistant = MagicMock(spec=AssistantService)
-    assistant.generate_reply = AsyncMock()
 
     msg = MagicMock(spec=types.Message)
     msg.bot = bot
@@ -295,7 +304,7 @@ async def test_business_message_blocks_unauthorized_connection() -> None:
     msg.document = None
     msg.answer = AsyncMock()
 
-    await handle_business_message(msg, assistant, buffer, cfg)
+    await _dispatch_business_message(msg, business_chat)
     assistant.generate_reply.assert_not_awaited()
     msg.answer.assert_not_awaited()
     assert buffer.format_context("bc_stranger", 777) == ""
@@ -390,18 +399,19 @@ async def test_business_buffer_syncs_edited_and_deleted_messages() -> None:
     )
     buffer = BusinessBufferService(timezone_name="Europe/Moscow")
 
-    conn = MagicMock(spec=types.BusinessConnection)
-    conn.id = "bc_sync"
-    conn.user = SimpleNamespace(id=101, username="owner")
-    conn.is_enabled = True
-    conn.can_reply = True
-    await handle_business_connection(conn, buffer, cfg)
-
     assistant = MagicMock(spec=AssistantService)
     assistant.generate_reply = AsyncMock(
         return_value=SimpleNamespace(text="Прочитал сообщение.")
     )
     assistant.handle_document = AsyncMock()
+    business_chat = BusinessChatService(assistant, buffer, cfg)
+
+    conn = MagicMock(spec=types.BusinessConnection)
+    conn.id = "bc_sync"
+    conn.user = SimpleNamespace(id=101, username="owner")
+    conn.is_enabled = True
+    conn.can_reply = True
+    await handle_business_connection(conn, business_chat)
 
     bot = MagicMock(spec=Bot)
     bot.id = 9184706292
@@ -446,7 +456,7 @@ async def test_business_buffer_syncs_edited_and_deleted_messages() -> None:
     contact_msg.sticker = None
     contact_msg.reply_to_message = None
     contact_msg.answer = AsyncMock()
-    await handle_business_message(contact_msg, assistant, buffer, cfg)
+    await _dispatch_business_message(contact_msg, business_chat)
 
     trigger_msg = MagicMock(spec=types.Message)
     trigger_msg.bot = bot
@@ -468,7 +478,7 @@ async def test_business_buffer_syncs_edited_and_deleted_messages() -> None:
     status_msg.message_id = 55
     status_msg.edit_text = AsyncMock()
     trigger_msg.answer = AsyncMock(return_value=status_msg)
-    await handle_business_message(trigger_msg, assistant, buffer, cfg)
+    await _dispatch_business_message(trigger_msg, business_chat)
 
     assistant.generate_reply.assert_awaited_once()
     assistant.generate_reply.reset_mock()
@@ -478,7 +488,6 @@ async def test_business_buffer_syncs_edited_and_deleted_messages() -> None:
     assert "Кортекс, во сколько встреча?" in ctx_initial
     assert "[Kortex]: Прочитал сообщение." in ctx_initial
 
-    # Edit contact message id=10 -> updates context in place without calling LLM
     edited_msg = MagicMock(spec=types.Message)
     edited_msg.bot = bot
     edited_msg.business_connection_id = "bc_sync"
@@ -494,19 +503,18 @@ async def test_business_buffer_syncs_edited_and_deleted_messages() -> None:
     edited_msg.video_note = None
     edited_msg.sticker = None
     edited_msg.reply_to_message = None
-    await handle_edited_business_message(edited_msg, buffer, cfg)
+    await handle_edited_business_message(edited_msg, business_chat)
 
     assistant.generate_reply.assert_not_awaited()
     ctx_edited = buffer.format_context("bc_sync", 6001)
     assert "Перенесли встречу на 19:30" in ctx_edited
     assert "Встречаемся в 18:00" not in ctx_edited
 
-    # Delete contact message id=10 and Kortex reply id=55 -> removes both, keeps id=11
     deleted_event = MagicMock(spec=types.BusinessMessagesDeleted)
     deleted_event.business_connection_id = "bc_sync"
     deleted_event.chat = chat
     deleted_event.message_ids = [10, 55]
-    await handle_deleted_business_messages(deleted_event, buffer)
+    await handle_deleted_business_messages(deleted_event, business_chat)
 
     ctx_deleted = buffer.format_context("bc_sync", 6001)
     assert "Перенесли встречу на 19:30" not in ctx_deleted
@@ -525,18 +533,19 @@ async def test_business_context_keeps_peer_identity_when_buffer_empty_or_owner_o
     )
     buffer = BusinessBufferService(timezone_name="Europe/Moscow")
 
-    conn = MagicMock(spec=types.BusinessConnection)
-    conn.id = "bc_peer"
-    conn.user = SimpleNamespace(id=101, username="owner")
-    conn.is_enabled = True
-    conn.can_reply = True
-    await handle_business_connection(conn, buffer, cfg)
-
     assistant = MagicMock(spec=AssistantService)
     assistant.generate_reply = AsyncMock(
         return_value=SimpleNamespace(text="Ок, запомню.")
     )
     assistant.handle_document = AsyncMock()
+    business_chat = BusinessChatService(assistant, buffer, cfg)
+
+    conn = MagicMock(spec=types.BusinessConnection)
+    conn.id = "bc_peer"
+    conn.user = SimpleNamespace(id=101, username="owner")
+    conn.is_enabled = True
+    conn.can_reply = True
+    await handle_business_connection(conn, business_chat)
 
     bot = MagicMock(spec=Bot)
     bot.id = 9184706292
@@ -582,14 +591,13 @@ async def test_business_context_keeps_peer_identity_when_buffer_empty_or_owner_o
     status_msg.edit_text = AsyncMock()
     first_msg.answer = AsyncMock(return_value=status_msg)
 
-    await handle_business_message(first_msg, assistant, buffer, cfg)
+    await _dispatch_business_message(first_msg, business_chat)
 
     assistant.generate_reply.assert_awaited_once()
     extra_ctx = assistant.generate_reply.await_args.kwargs["extra_context"]
     assert "собеседник: 🍁XO-XO🦊 (@anya_handle)" in extra_ctx
     assert "история переписки пока пуста" in extra_ctx
 
-    # Even if buffer contains ONLY owner messages, peer identity stays visible in header
     buffer.record_message(
         "bc_peer",
         7001,

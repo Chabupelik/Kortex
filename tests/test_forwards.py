@@ -17,6 +17,7 @@ from app.routers.callbacks import (
 from app.routers.chat import handle_forwarded_message, handle_text_message
 from app.schemas.assistant import LLMCompletion
 from app.services.assistant_service import AssistantService
+from app.services.chat_service import ChatService
 from app.services.forward_buffer_service import ForwardBufferService, ForwardedItem
 
 
@@ -106,7 +107,9 @@ async def test_forwarded_burst_prompts_once_and_attaches_to_followup() -> None:
         fwd.video = None
         fwd.video_note = None
         fwd.sticker = None
-        await handle_forwarded_message(fwd, service, buffer)
+        await handle_forwarded_message(
+            fwd, fwd.from_user, ChatService(service, forward_buffer=buffer)
+        )
 
     await asyncio.sleep(0.06)
 
@@ -125,7 +128,9 @@ async def test_forwarded_burst_prompts_once_and_attaches_to_followup() -> None:
     followup.text = "Что она хотела сказать?"
     followup.answer = AsyncMock()
 
-    await handle_text_message(followup, service, forward_buffer=buffer)
+    await handle_text_message(
+        followup, followup.from_user, ChatService(service, forward_buffer=buffer)
+    )
 
     bot.edit_message_reply_markup.assert_awaited_once_with(
         chat_id=101,
@@ -170,7 +175,8 @@ async def test_forwarded_callbacks_analyze_and_cancel() -> None:
     analyze_call.message = prompt_msg
     analyze_call.answer = AsyncMock()
 
-    await analyze_forwarded_callback(analyze_call, service, buffer)
+    chat_svc = ChatService(service, forward_buffer=buffer)
+    await analyze_forwarded_callback(analyze_call, chat_svc)
     analyze_call.answer.assert_awaited_once_with("Разбираю...")
     prompt_msg.edit_text.assert_awaited_once()
     assert "[Пересланные сообщения]:" in llm.calls[0][-1]["content"]
@@ -190,7 +196,7 @@ async def test_forwarded_callbacks_analyze_and_cancel() -> None:
     cancel_call.answer = AsyncMock()
     prompt_msg.edit_text.reset_mock()
 
-    await cancel_forwarded_callback(cancel_call, buffer)
+    await cancel_forwarded_callback(cancel_call, chat_svc)
     assert buffer.pop_pending(101) is None
     cancel_call.answer.assert_awaited_once_with("Сброшено")
     prompt_msg.edit_text.assert_awaited_once_with(
@@ -232,7 +238,9 @@ async def test_forwarded_photo_attached_to_multimodal_prompt() -> None:
     fwd_photo.sticker = None
     fwd_photo.photo = [SimpleNamespace(file_id="scr-1", file_size=256)]
 
-    await handle_forwarded_message(fwd_photo, service, buffer)
+    await handle_forwarded_message(
+        fwd_photo, fwd_photo.from_user, ChatService(service, forward_buffer=buffer)
+    )
     await asyncio.sleep(0.05)
 
     followup = MagicMock(spec=types.Message)
@@ -245,7 +253,9 @@ async def test_forwarded_photo_attached_to_multimodal_prompt() -> None:
     followup.text = "Что там на скриншоте?"
     followup.answer = AsyncMock()
 
-    await handle_text_message(followup, service, forward_buffer=buffer)
+    await handle_text_message(
+        followup, followup.from_user, ChatService(service, forward_buffer=buffer)
+    )
 
     sent_content = llm.calls[0][-1]["content"]
     assert isinstance(sent_content, list)

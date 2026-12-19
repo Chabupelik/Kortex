@@ -23,20 +23,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.config import Settings
 from app.embeddings.local import LocalEmbeddingService
+from app.filters import HasUserFilter, NoteQueryFilter
 from app.integrations.weather import WeatherIntegration
 from app.models import Base
 from app.repositories.memory_repo import MemoryRepository
-from app.routers.common import (
-    briefing_command,
-    notes_command,
-    reminders_command,
-    tasks_command,
-)
+from app.routers.briefing import briefing_command
+from app.routers.notes import notes_command
+from app.routers.reminders import reminders_command
+from app.routers.tasks import tasks_command
 from app.schemas.assistant import LLMCompletion, ToolCallInfo
 from app.services.assistant_service import AssistantService
 from app.services.briefing_service import BriefingService
 from app.services.memory_service import MemoryService
-from app.services.note_service import NoteService
+from app.services.note_service import NoteService, parse_note_command_text
 from app.services.reminder_service import ReminderService
 from app.services.scheduler_service import SchedulerService
 from app.services.task_service import TaskService
@@ -375,11 +374,11 @@ async def test_brain_dump_tool_calling_and_commands(
     msg.from_user = SimpleNamespace(id=101)
     msg.answer = AsyncMock()
 
-    await tasks_command(msg, task_svc)
+    await tasks_command(msg, msg.from_user, task_svc)
     assert "Проверить скрипт самоуничтожения" in msg.answer.await_args.args[0]
 
     msg.answer.reset_mock()
-    await reminders_command(msg, reminder_svc)
+    await reminders_command(msg, msg.from_user, reminder_svc)
     assert "Проверить скрипт" in msg.answer.await_args.args[0]
 
 
@@ -446,7 +445,6 @@ async def test_scheduler_stops_retrying_failed_reminders(
     )
     past = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
 
-    # 1. Permanent Telegram error deactivates even recurring cron reminders immediately
     await reminder_svc.create_reminder(
         101,
         "Blocked cron",
@@ -465,7 +463,6 @@ async def test_scheduler_stops_retrying_failed_reminders(
     assert await reminder_svc.list_reminders(101) == []
     assert scheduler._failed_attempts == {}
 
-    # 2. Transient errors on one-off reminder stop after max_reminder_attempts
     await reminder_svc.create_reminder(101, "Oneoff fail", run_at=past)
     bot.send_message = AsyncMock(side_effect=RuntimeError("network timeout"))
     for _ in range(4):
@@ -474,7 +471,6 @@ async def test_scheduler_stops_retrying_failed_reminders(
     assert await reminder_svc.list_reminders(101) == []
     assert scheduler._failed_attempts == {}
 
-    # 3. Transient errors on cron reminder finalize to next scheduled run after limit
     cron_rem = await reminder_svc.create_reminder(
         101,
         "Cron blip",
@@ -491,7 +487,6 @@ async def test_scheduler_stops_retrying_failed_reminders(
     assert scheduler._failed_attempts == {}
     await reminder_svc.cancel_reminder(101, cron_rem.id)
 
-    # 4. Transient error followed by recovery clears attempt counter and sends
     await reminder_svc.create_reminder(101, "Recoverable", run_at=past)
     bot.send_message = AsyncMock(side_effect=[RuntimeError("blip"), None])
     assert await scheduler.process_due_reminders() == 0
@@ -537,12 +532,12 @@ async def test_reminder_delay_minutes_and_local_command_formatting(
     msg.from_user = SimpleNamespace(id=101)
     msg.answer = AsyncMock()
 
-    await reminders_command(msg, reminder_svc)
+    await reminders_command(msg, msg.from_user, reminder_svc)
     reminders_text = msg.answer.await_args.args[0]
     assert "06.12 20:00:45" in reminders_text
 
     msg.answer.reset_mock()
-    await tasks_command(msg, task_svc)
+    await tasks_command(msg, msg.from_user, task_svc)
     tasks_text = msg.answer.await_args.args[0]
     assert "06.12 21:30" in tasks_text
 
@@ -694,12 +689,11 @@ async def test_briefing_service_includes_news_and_manual_command(
     msg.answer_photo = AsyncMock()
     msg.answer_media_group = AsyncMock()
 
-    await briefing_command(msg, briefing)
+    await briefing_command(msg, msg.from_user, briefing)
 
     fake_web.fetch_news_digest.assert_awaited_once_with("Москва", enrich=True)
     fake_web.download_images.assert_awaited_once()
     placeholder.delete.assert_awaited_once()
-    # 1) Only status placeholder goes to msg.answer; real summary arrives as photo
     msg.answer.assert_awaited_once()
     msg.answer_photo.assert_awaited_once()
     ov_file = msg.answer_photo.await_args.kwargs["photo"]
@@ -737,7 +731,6 @@ async def test_briefing_service_includes_news_and_manual_command(
     evening_pkg = await briefing.build_briefing_package_for_user(101, now=evening_now)
     assert "Вечерний брифинг" in evening_pkg.summary_html
 
-    # 413 payload limit should trigger compact ref-based retry cleanly
     req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
     resp_413: Any = httpx.Response(413, request=req)
     err_413 = APIStatusError(
@@ -800,7 +793,6 @@ async def test_briefing_service_includes_news_and_manual_command(
     assert curated_retry["world"][0]["image_url"] == "https://example.com/w1.jpg"
     assert curated_retry["world"][0]["date"] == expected_pub
 
-    # Curation preserves 6 items (up to 8) per section instead of truncating to 4
     six_world = [
         {
             "ref": f"w{idx}",
@@ -847,7 +839,6 @@ async def test_briefing_service_includes_news_and_manual_command(
     )
     assert len(curated_six["world"]) == 6
 
-    # Per-section RSS fallback when LLM omits a section (e.g. city=[])
     partial_llm = MagicMock()
     partial_llm.chat_completion = AsyncMock(
         return_value=LLMCompletion(
@@ -985,7 +976,6 @@ async def test_briefing_enforces_user_language_retry_and_rss_fallback(
         ensure_ascii=False,
     )
 
-    # 1. USER_LANGUAGE=ru -> retries once when LLM responds in English and succeeds in Russian
     retry_llm = MagicMock()
     retry_llm.chat_completion = AsyncMock(
         side_effect=[
@@ -1009,7 +999,6 @@ async def test_briefing_enforces_user_language_retry_and_rss_fallback(
     assert "СТРОГО на русском языке" in first_sys
     assert res_ru["russia"][0]["title"] == "РФ и Украина провели обмен"
 
-    # 2. If LLM still responds in English after retry, Russian RSS items are preserved instead
     stubborn_llm = MagicMock()
     stubborn_llm.chat_completion = AsyncMock(
         side_effect=[
@@ -1031,7 +1020,6 @@ async def test_briefing_enforces_user_language_retry_and_rss_fallback(
     assert res_preserved["world"][0]["title"] == "Саммит в Европе завершён"
     assert res_preserved["russia"][0]["title"] == "Обмен пленными между РФ и Украиной"
 
-    # 3. USER_LANGUAGE=en -> asks for English and passes English items through in 1 call
     en_llm = MagicMock()
     en_llm.chat_completion = AsyncMock(return_value=LLMCompletion(content=english_slop))
     en_briefing = BriefingService(
@@ -1058,7 +1046,6 @@ async def test_notes_service_tool_and_command(
     register_note_tools(registry, note_svc)
     register_task_tools(registry, task_svc)
 
-    # Verify domain separation in tool schemas
     note_schemas = registry.openai_schemas(domains=["notes"])
     assert [s["function"]["name"] for s in note_schemas] == ["manage_notes"]
     assert "NOT actionable to-do tasks" in note_schemas[0]["function"]["description"]
@@ -1087,7 +1074,6 @@ async def test_notes_service_tool_and_command(
     note_id = created["id"]
     assert created["title"] == "Privacy-first счётчик уникальных визитов"
 
-    # Prompt & router disambiguation between notes and tasks
     disambig_llm = MagicMock()
     disambig_llm.chat_completion = AsyncMock(
         side_effect=[
@@ -1112,7 +1098,6 @@ async def test_notes_service_tool_and_command(
     assert "manage_notes" in main_prompt
     assert "НЕ переписывай дословно" in main_prompt
 
-    # Search, get, update via manage_notes tool
     search_res = json.loads(
         await registry.execute(
             "manage_notes",
@@ -1140,12 +1125,13 @@ async def test_notes_service_tool_and_command(
     assert updated_res["status"] == "updated"
     assert updated_res["category"] == "бэкенд"
 
-    # Verify /notes command formatting, #id lookup, search, and empty state
     msg = MagicMock(spec=types.Message)
     msg.from_user = SimpleNamespace(id=101)
     msg.answer = AsyncMock()
     msg.text = "/notes"
-    await notes_command(msg, note_svc)
+    await notes_command(
+        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
+    )
     list_text = msg.answer.await_args.args[0]
     assert "Privacy-first счётчик уникальных визитов" in list_text
     assert f"#{note_id}" in list_text
@@ -1160,12 +1146,16 @@ async def test_notes_service_tool_and_command(
 
     msg.answer.reset_mock()
     msg.text = f"/notes #{note_id}"
-    await notes_command(msg, note_svc)
+    await notes_command(
+        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
+    )
     assert "Privacy-first счётчик уникальных визитов" in msg.answer.await_args.args[0]
 
     msg.answer.reset_mock()
     msg.text = "/notes несуществующийзапрос"
-    await notes_command(msg, note_svc)
+    await notes_command(
+        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
+    )
     assert "не найдено" in msg.answer.await_args.args[0]
 
     deleted_res = json.loads(
@@ -1179,7 +1169,9 @@ async def test_notes_service_tool_and_command(
 
     msg.answer.reset_mock()
     msg.text = "/notes"
-    await notes_command(msg, note_svc)
+    await notes_command(
+        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
+    )
     assert "пока нет" in msg.answer.await_args.args[0]
 
 
@@ -1293,7 +1285,6 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     task_b = await task_svc.add_task(101, "Настроить CI/CD")
     foreign_task = await task_svc.add_task(202, "Чужая задача")
 
-    # Add linked note to task_a and an unlinked note
     linked = json.loads(
         await registry.execute(
             "manage_notes",
@@ -1332,7 +1323,6 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     assert unlinked["task_id"] is None
     unlinked_note_id = unlinked["id"]
 
-    # Linking to non-existent or another user's task must fail cleanly
     missing_link = json.loads(
         await registry.execute(
             "manage_notes",
@@ -1367,7 +1357,6 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     )
     assert foreign_link["status"] == "error"
 
-    # Filter notes by task_id and by unlinked (task_id=0)
     filtered_a = json.loads(
         await registry.execute(
             "manage_notes",
@@ -1386,7 +1375,6 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     )
     assert [n["id"] for n in filtered_unlinked["notes"]] == [unlinked_note_id]
 
-    # manage_tasks(list) returns notes_count per task
     tasks_payload = json.loads(
         await registry.execute(
             "manage_tasks",
@@ -1398,19 +1386,19 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     assert counts_by_id[task_a.id] == 1
     assert counts_by_id[task_b.id] == 0
 
-    # /tasks displays pluralized notes count
     msg = MagicMock(spec=types.Message)
     msg.from_user = SimpleNamespace(id=101)
     msg.answer = AsyncMock()
-    await tasks_command(msg, task_svc)
+    await tasks_command(msg, msg.from_user, task_svc)
     tasks_msg = msg.answer.await_args.args[0]
     assert "📝 1 заметка" in tasks_msg
     assert "📝 0 заметок" in tasks_msg
 
-    # /notes task #<id> filters by task and shows linked badge
     msg.answer.reset_mock()
     msg.text = f"/notes task #{task_a.id}"
-    await notes_command(msg, note_svc)
+    await notes_command(
+        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
+    )
     notes_a_msg = msg.answer.await_args.args[0]
     assert f"Заметки по задаче #{task_a.id}" in notes_a_msg
     assert f"задача #{task_a.id}" in notes_a_msg
@@ -1419,13 +1407,14 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
 
     msg.answer.reset_mock()
     msg.text = f"/notes задача {task_b.id}"
-    await notes_command(msg, note_svc)
+    await notes_command(
+        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
+    )
     assert (
         f"Заметок по задаче <code>#{task_b.id}</code> пока нет."
         in (msg.answer.await_args.args[0])
     )
 
-    # Preloading domain context for ["notes"] exposes open tasks + note counts
     assistant = AssistantService(
         _ToolLLMClient([]),
         task_service=task_svc,
@@ -1436,7 +1425,6 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     assert f"#{task_b.id} Настроить CI/CD (заметок: 0)" in domain_ctx
     assert f"#{linked_note_id} [задача #{task_a.id}] [бэкенд]" in domain_ctx
 
-    # Relink note from task_a to task_b via manage_notes(update)
     relinked = json.loads(
         await registry.execute(
             "manage_notes",
@@ -1459,7 +1447,6 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     assert counts_after_relink.get(task_a.id, 0) == 0
     assert counts_after_relink.get(task_b.id, 0) == 1
 
-    # Unlink note via unlink_task=True
     detached = json.loads(
         await registry.execute(
             "manage_notes",
@@ -1479,7 +1466,6 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
         task_b.id, 0
     ) == 0
 
-    # Re-link to task_b then delete task_b -> note stays intact with task_id=None
     await note_svc.update_note(
         101, linked_note_id, task_id=task_b.id, update_task_id=True
     )
@@ -1487,3 +1473,83 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     surviving_note = await note_svc.get_note(101, linked_note_id)
     assert surviving_note is not None
     assert surviving_note.task_id is None
+
+
+async def test_manage_tasks_batch_add_complete_and_delete_eight_tasks(
+    stage3_session_maker: async_sessionmaker[AsyncSession],
+) -> None:
+    task_svc = TaskService(stage3_session_maker, timezone_name="Europe/Moscow")
+    registry = ToolRegistry()
+    register_task_tools(registry, task_svc)
+
+    titles = [f"Задача #{i}" for i in range(1, 9)]
+    created = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps(
+                {"action": "add", "titles": titles, "project": "Kortex"},
+                ensure_ascii=False,
+            ),
+            ToolContext(user_id=101),
+        )
+    )
+    assert created["status"] == "created"
+    assert created["count"] == 8
+    assert len(created["tasks"]) == 8
+    all_ids = [item["id"] for item in created["tasks"]]
+    assert len(set(all_ids)) == 8
+
+    stored = await task_svc.list_tasks(101)
+    assert len(stored) == 8
+
+    first_four = all_ids[:4]
+    completed = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps({"action": "complete", "task_ids": [*first_four, 999999]}),
+            ToolContext(user_id=101),
+        )
+    )
+    assert completed["status"] == "completed"
+    assert completed["completed_ids"] == first_four
+    assert completed["not_found_ids"] == [999999]
+    assert len(await task_svc.list_tasks(101, status="pending")) == 4
+
+    last_four = all_ids[4:]
+    deleted = json.loads(
+        await registry.execute(
+            "manage_tasks",
+            json.dumps({"action": "delete", "task_ids": last_four}),
+            ToolContext(user_id=101),
+        )
+    )
+    assert deleted["status"] == "deleted"
+    assert deleted["deleted_ids"] == last_four
+    assert deleted["not_found_ids"] == []
+    assert await task_svc.list_tasks(101, status="pending") == []
+
+
+async def test_has_user_and_note_query_filters() -> None:
+    user_filter = HasUserFilter()
+    msg_without_user = MagicMock(spec=types.Message)
+    msg_without_user.from_user = None
+    assert await user_filter(msg_without_user) is False
+
+    msg_with_user = MagicMock(spec=types.Message)
+    msg_with_user.from_user = SimpleNamespace(id=101)
+    assert await user_filter(msg_with_user) == {"user": msg_with_user.from_user}
+
+    note_filter = NoteQueryFilter()
+    for raw_text, expected in (
+        ("/notes", ("all", None, None, None)),
+        ("/notes task #12", ("task", 12, None, None)),
+        ("/notes задача 7", ("task", 7, None, None)),
+        ("/notes #42", ("id", None, 42, None)),
+        ("/notes 5", ("id", None, 5, None)),
+        ("/notes архитектура", ("search", None, None, "архитектура")),
+    ):
+        msg = MagicMock(spec=types.Message)
+        msg.text = raw_text
+        injected = await note_filter(msg)
+        q = injected["note_query"]
+        assert (q.kind, q.task_id, q.note_id, q.query) == expected

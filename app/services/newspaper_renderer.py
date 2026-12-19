@@ -420,7 +420,6 @@ class NewspaperRenderer:
         draw = ImageDraw.Draw(canvas)
         y = self._paint_cover_masthead(draw, fonts, data.now)
 
-        # Section banner
         accent = (29, 78, 216)
         draw.rounded_rectangle((_PAD, y + 4, _PAD + 8, y + 42), radius=4, fill=accent)
         draw.text(
@@ -571,7 +570,6 @@ class NewspaperRenderer:
         right_hero_h = len(detail_lines) * _line_height(fonts.body, 7)
         hero_row_h = max(left_hero_h, right_hero_h, 88)
 
-        # Precipitation strip geometry
         precip_text = _clean_text(w.precip_summary)
         precip_box_h = 0
         precip_lines: list[str] = []
@@ -585,7 +583,6 @@ class NewspaperRenderer:
             p_lines_h = max(len(precip_lines), 1) * _line_height(fonts.body_small, 5)
             precip_box_h = max(p_lines_h + 22, 48)
 
-        # Hourly slots geometry
         slots = w.hourly_slots[:5]
         slot_box_h = 0
         slot_wraps: list[list[str]] = []
@@ -614,13 +611,12 @@ class NewspaperRenderer:
 
         card_h = (
             cpad * 2
-            + 38  # top label + pill
+            + 38
             + hero_row_h
             + (18 + precip_box_h if precip_box_h else 0)
             + (18 + slot_box_h if slot_box_h else 0)
         )
 
-        # Paint Weather background
         draw.rounded_rectangle(
             (_PAD, y, _WIDTH - _PAD, y + card_h),
             radius=20,
@@ -650,7 +646,6 @@ class NewspaperRenderer:
         )
         cy += 40
 
-        # Paint Hero temperature + stacked stats
         draw.text((cx, cy - 4), temp_text, font=fonts.temp_hero, fill=_INK)
         if feels_line:
             draw.text(
@@ -670,7 +665,6 @@ class NewspaperRenderer:
             )
         cy += hero_row_h
 
-        # Paint Precipitation bar
         if precip_box_h:
             cy += 16
             strip_fill = (219, 234, 254) if w.has_precip else (226, 232, 240)
@@ -701,7 +695,6 @@ class NewspaperRenderer:
             )
             cy += precip_box_h
 
-        # Paint Hourly slots row
         if slots:
             cy += 18
             for idx, slot in enumerate(slots):
@@ -1010,8 +1003,6 @@ class NewspaperRenderer:
             for idx, item in enumerate(visible_items, start=1)
         ]
 
-        # First pass on dummy canvas computes exact dynamic page height,
-        # second pass paints cleanly onto the final-sized canvas.
         dummy = Image.new("RGB", (_WIDTH, 4000), _BG_PAPER)
         total_height = self._paint_page(
             canvas=dummy,
@@ -1087,7 +1078,6 @@ class NewspaperRenderer:
             draw.line((_PAD, y, _WIDTH - _PAD, y), fill=_INK, width=2)
             y += 20
 
-        # Section banner
         draw.rounded_rectangle((_PAD, y + 4, _PAD + 8, y + 42), radius=4, fill=accent)
         draw.text((_PAD + 22, y), section_title, font=fonts.section_head, fill=_INK)
         sub_w = _text_width(draw, section_subtitle, fonts.badge_bold)
@@ -1164,7 +1154,7 @@ class NewspaperRenderer:
             )
             body_h = (
                 (hero_h + 18 if hero_h else 0)
-                + 38  # meta pills row
+                + 38
                 + len(title_lines) * _line_height(fonts.lead_title, 7)
                 + (10 if body_lines else 0)
                 + len(body_lines) * _line_height(fonts.body, 7)
@@ -1189,7 +1179,6 @@ class NewspaperRenderer:
             inner_h = max(text_block_h, thumb_h) if has_img else text_block_h
             card_h = cpad * 2 + inner_h
 
-        # Draw card background
         draw.rounded_rectangle(
             (_PAD, y, _WIDTH - _PAD, y + card_h),
             radius=20 if is_lead else 16,
@@ -1206,7 +1195,6 @@ class NewspaperRenderer:
                 canvas.paste(photo, (cx, cy), photo)
             cy += 280 + 18
 
-        # Meta pills row: DATE PILL + SOURCE PILL + NUMBER BADGE
         dw_pill, _ = _draw_pill(
             draw,
             (cx, cy),

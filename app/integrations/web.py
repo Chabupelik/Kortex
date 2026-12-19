@@ -19,6 +19,10 @@ from ddgs import DDGS
 from ddgs.exceptions import DDGSException
 
 from app.core.config import normalize_user_language
+from app.core.prompts import (
+    YOUTUBE_NO_CAPTIONS_INSTRUCTION,
+    YOUTUBE_NO_METADATA_INSTRUCTION,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1138,15 +1142,9 @@ class WebIntegration:
             lang_label = caption_lang or "auto"
             parts.append(f"Субтитры ({lang_label}): {transcript}")
         elif parts:
-            parts.append(
-                "Субтитры: недоступны (видео без речи или субтитры отключены). "
-                "Ответь на основе названия и описания и НЕ пытайся повторно открывать это видео через другие сервисы."
-            )
+            parts.append(YOUTUBE_NO_CAPTIONS_INSTRUCTION)
         else:
-            parts.append(
-                "Не удалось получить метаданные и субтитры YouTube-видео "
-                "(возможно, оно удалено или скрыто). НЕ пытайся повторно открывать это видео через другие сервисы."
-            )
+            parts.append(YOUTUBE_NO_METADATA_INSTRUCTION)
 
         content = "\n".join(parts)
         if len(content) > _MAX_FETCH_CHARS:

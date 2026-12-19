@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import html
+import io
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from aiogram import Bot, types
 from aiogram.enums import ParseMode
@@ -16,6 +18,7 @@ from app.schemas.assistant import UserContext
 logger = logging.getLogger(__name__)
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+MAX_TELEGRAM_FILE_BYTES = 15 * 1024 * 1024
 _MARKDOWN_SPLIT_LENGTH = 3500
 _MAX_REPLY_QUOTE_CHARS = 1000
 
@@ -219,6 +222,140 @@ async def send_bot_media_album(
     media = _build_media_group(pages, caption=caption)
     if media:
         await bot.send_media_group(chat_id=chat_id, media=media)  # type: ignore[arg-type]
+
+
+async def download_telegram_file(
+    bot: Bot,
+    file_target: Any,
+    file_size: int | None = None,
+    *,
+    max_bytes: int = MAX_TELEGRAM_FILE_BYTES,
+) -> bytes | None:
+    if file_size is not None and file_size > max_bytes:
+        return None
+    buffer = io.BytesIO()
+    try:
+        await bot.download(file_target, destination=buffer)
+        raw = buffer.getvalue()
+        return raw or None
+    except Exception:
+        logger.warning("Failed to download Telegram media", exc_info=True)
+        return None
+
+
+class BriefingPackageProtocol(Protocol):
+    @property
+    def overview_page(self) -> tuple[str, bytes] | None: ...
+
+    @property
+    def pages(self) -> list[tuple[str, bytes]]: ...
+
+    @property
+    def summary_html(self) -> str: ...
+
+    @property
+    def news_html(self) -> str: ...
+
+    @property
+    def html_fallback(self) -> str: ...
+
+
+async def _deliver_briefing(
+    pkg: BriefingPackageProtocol,
+    *,
+    send_photo: Callable[[str, bytes], Awaitable[None]],
+    send_album: Callable[[list[tuple[str, bytes]]], Awaitable[None]],
+    send_html: Callable[[str], Awaitable[None]],
+    target_label: str,
+) -> None:
+    if pkg.overview_page is not None or pkg.pages:
+        if pkg.overview_page is not None:
+            try:
+                await send_photo(*pkg.overview_page)
+            except Exception:
+                logger.warning(
+                    "Failed to send briefing overview photo%s, falling back to HTML text",
+                    target_label,
+                    exc_info=True,
+                )
+                await send_html(pkg.summary_html)
+        else:
+            await send_html(pkg.summary_html)
+
+        if pkg.pages:
+            try:
+                await send_album(pkg.pages)
+                return
+            except Exception:
+                logger.warning(
+                    "Failed to send briefing album%s, falling back to HTML text",
+                    target_label,
+                    exc_info=True,
+                )
+        if pkg.news_html:
+            await send_html(pkg.news_html)
+        return
+
+    await send_html(pkg.html_fallback)
+
+
+async def deliver_briefing_to_message(
+    message: types.Message,
+    pkg: BriefingPackageProtocol,
+) -> None:
+    await _deliver_briefing(
+        pkg,
+        send_photo=lambda filename, data: answer_photo_file(message, filename, data),
+        send_album=lambda pages: answer_media_album(message, pages),
+        send_html=lambda text: answer_html_long(message, text),
+        target_label="",
+    )
+
+
+async def deliver_briefing_to_chat(
+    bot: Bot,
+    chat_id: int,
+    pkg: BriefingPackageProtocol,
+) -> None:
+    await _deliver_briefing(
+        pkg,
+        send_photo=lambda filename, data: send_bot_photo_file(
+            bot, chat_id, filename, data
+        ),
+        send_album=lambda pages: send_bot_media_album(bot, chat_id, pages),
+        send_html=lambda text: send_bot_html_long(bot, chat_id, text),
+        target_label=f" to user_id={chat_id}",
+    )
+
+
+class BriefingBuilderProtocol(Protocol):
+    async def build_briefing_package_for_user(
+        self,
+        user_id: int,
+    ) -> BriefingPackageProtocol: ...
+
+
+async def send_manual_briefing(
+    message: types.Message,
+    user_id: int,
+    briefing_service: BriefingBuilderProtocol,
+) -> None:
+    status_msg = await message.answer(
+        "⏳ Собираю выпуск: погода, планы, новости и фото..."
+    )
+    try:
+        pkg = await briefing_service.build_briefing_package_for_user(user_id)
+    except Exception:
+        logger.exception("Failed to build manual briefing")
+        with contextlib.suppress(Exception):
+            await status_msg.delete()
+        await message.answer("Не удалось собрать брифинг. Попробуй чуть позже.")
+        return
+
+    with contextlib.suppress(Exception):
+        await status_msg.delete()
+
+    await deliver_briefing_to_message(message, pkg)
 
 
 async def answer_long(

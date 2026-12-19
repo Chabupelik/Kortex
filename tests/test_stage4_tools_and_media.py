@@ -26,6 +26,7 @@ from app.integrations.web import (
 from app.routers.chat import handle_document_message, handle_photo_message
 from app.schemas.assistant import LLMCompletion
 from app.services.assistant_service import AssistantService
+from app.services.chat_service import ChatService
 from app.services.code_runner_service import CodeRunnerService
 from app.services.newspaper_renderer import (
     HourlySlotData,
@@ -302,7 +303,6 @@ async def test_fetch_news_digest_filters_fresh_and_aggregates_sections() -> None
         await web.fetch_news_digest("Казань", per_section=6, enrich=True)
     assert enrich_spy.await_count == 3
 
-    # Schemeless domain should normalize to https:// before public URL validation
     page_resp = MagicMock()
     page_resp.raise_for_status = MagicMock()
     page_resp.headers = {"content-type": "text/plain"}
@@ -463,7 +463,6 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
     assert "По часам:" in brief
     assert "Что надеть:" in brief
 
-    # Verify practical clothing tiers across frost, windy rain, and warm swings
     frost_tag, frost_text = build_outfit_advice(
         {
             "current": {
@@ -759,7 +758,8 @@ async def test_photo_and_document_handlers_with_vision_override() -> None:
     photo_msg.photo = [SimpleNamespace(file_id="p1", file_size=500)]
     photo_msg.answer = AsyncMock()
 
-    await handle_photo_message(photo_msg, service)
+    chat_svc = ChatService(service)
+    await handle_photo_message(photo_msg, photo_msg.from_user, chat_svc)
     photo_msg.answer.assert_awaited_once_with("Готово", parse_mode=ParseMode.HTML)
     assert llm.calls[0]["model_override"] == "meta-llama/llama-4-scout-17b-16e-instruct"
     user_payload = llm.calls[0]["messages"][-1]["content"]
@@ -787,7 +787,7 @@ async def test_photo_and_document_handlers_with_vision_override() -> None:
     )
     doc_msg.answer = AsyncMock()
 
-    await handle_document_message(doc_msg, service)
+    await handle_document_message(doc_msg, doc_msg.from_user, chat_svc)
     doc_msg.answer.assert_awaited_once_with("Готово", parse_mode=ParseMode.HTML)
     assert llm.calls[1]["model_override"] is None
     assert "[Документ: server.log]" in llm.calls[1]["messages"][-1]["content"]
@@ -860,7 +860,6 @@ async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
             if idx == 0:
                 assert img.height >= 700
             else:
-                # Corrupt/invalid photo must not leave empty 280px hero padding
                 assert 300 <= img.height < 520
 
     overview_name, overview_raw = await renderer.render_overview(
@@ -899,7 +898,6 @@ async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
         assert ov_img.width == 1080
         assert 650 <= ov_img.height <= 1600
 
-    # Pagination: 6 items in one section must split across 2 pages (_p2.png)
     paginated_issue = NewspaperIssueData(
         now=datetime(2026, 12, 7, 20, 0, tzinfo=UTC),
         city_name="Москва",
@@ -949,7 +947,6 @@ async def test_fetch_url_youtube_extracts_metadata_and_subtitles_and_oembed_fall
 
     web = WebIntegration()
 
-    # Case 1: InnerTube returns videoDetails + Russian ASR XML transcript
     player_resp = MagicMock()
     player_resp.status_code = 200
     player_resp.json.return_value = {
@@ -1009,7 +1006,6 @@ async def test_fetch_url_youtube_extracts_metadata_and_subtitles_and_oembed_fall
     called_cap_url = mock_client.get.await_args.args[0]
     assert "lang=ru" in called_cap_url
 
-    # Case 2: InnerTube fails -> falls back to oEmbed and stops retries
     bad_player_resp = MagicMock()
     bad_player_resp.status_code = 403
     oembed_resp = MagicMock()

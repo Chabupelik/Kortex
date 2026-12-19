@@ -75,16 +75,14 @@ class ReminderService:
             run_at, repeat_cron, delay_minutes
         )
 
-        async with self._session_maker() as session:
+        async with self._session_maker.begin() as session:
             repo = ReminderRepository(session)
-            reminder = await repo.create_reminder(
+            return await repo.create_reminder(
                 user_id=user_id,
                 text=cleaned,
                 run_at=scheduled_at,
                 repeat_cron=validated_cron,
             )
-            await session.commit()
-            return reminder
 
     async def list_reminders(self, user_id: int, limit: int = 20) -> list[Reminder]:
         async with self._session_maker() as session:
@@ -92,13 +90,9 @@ class ReminderService:
             return await repo.list_active_reminders(user_id=user_id, limit=limit)
 
     async def cancel_reminder(self, user_id: int, reminder_id: int) -> bool:
-        async with self._session_maker() as session:
+        async with self._session_maker.begin() as session:
             repo = ReminderRepository(session)
-            deleted = await repo.cancel_reminder(
-                user_id=user_id, reminder_id=reminder_id
-            )
-            await session.commit()
-            return deleted
+            return await repo.cancel_reminder(user_id=user_id, reminder_id=reminder_id)
 
     async def get_due_reminders(self, now: datetime | None = None) -> list[Reminder]:
         current = now or datetime.now(self._tz)
@@ -127,16 +121,14 @@ class ReminderService:
             trigger = CronTrigger.from_crontab(reminder.repeat_cron, timezone=self._tz)
             next_run = trigger.get_next_fire_time(current, current)
 
-        async with self._session_maker() as session:
+        async with self._session_maker.begin() as session:
             repo = ReminderRepository(session)
             if next_run is not None:
                 await repo.update_next_run(reminder.id, next_run)
             else:
                 await repo.mark_sent(reminder.id)
-            await session.commit()
 
     async def deactivate_reminder(self, reminder_id: int) -> None:
-        async with self._session_maker() as session:
+        async with self._session_maker.begin() as session:
             repo = ReminderRepository(session)
             await repo.mark_sent(reminder_id)
-            await session.commit()

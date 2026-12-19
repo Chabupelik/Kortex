@@ -13,6 +13,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from openai import APIStatusError, RateLimitError
 
 from app.core.config import normalize_user_language
+from app.core.prompts import (
+    BRIEFING_RU_RETRY_PROMPT,
+    briefing_language_instruction,
+    build_briefing_system_prompt,
+)
 from app.integrations.weather import (
     WeatherIntegration,
     _fmt_num,
@@ -42,28 +47,6 @@ from app.services.task_service import TaskService
 logger = logging.getLogger(__name__)
 
 _MAX_NEWS_PER_SECTION = 8
-
-
-def _briefing_language_instruction(lang_code: str) -> tuple[str, str]:
-    if lang_code == "ru":
-        return (
-            '- ЯЗЫК ВЫВОДА: пиши ВСЕ поля ("title", "summary", "source") СТРОГО на '
-            "русском языке. Если исходный материал на английском или другом языке — "
-            "переведи заголовок и выжимку на естественный русский язык. "
-            "Запрещено отвечать на английском.",
-            "[Требование: пиши ВСЕ title и summary строго на русском языке.]",
-        )
-    if lang_code == "en":
-        return (
-            '- OUTPUT LANGUAGE: write ALL "title" and "summary" fields strictly in '
-            "English. Translate non-English articles into natural English.",
-            "[Requirement: write ALL title and summary fields strictly in English.]",
-        )
-    return (
-        f'- OUTPUT LANGUAGE: write ALL "title" and "summary" fields strictly in '
-        f"language '{lang_code}'. Translate foreign articles into '{lang_code}'.",
-        f"[Requirement: write ALL title and summary fields strictly in '{lang_code}'.]",
-    )
 
 
 def _is_cyrillic_digest(parsed: dict[str, list[dict[str, Any]]]) -> bool:
@@ -322,28 +305,13 @@ class BriefingService:
         ref_map: dict[str, dict[str, Any]] = {}
 
         if self._llm is not None:
-            lang_rule, user_lang_reminder = _briefing_language_instruction(
+            lang_rule, user_lang_reminder = briefing_language_instruction(
                 self._user_language
             )
-            system_prompt = (
-                f"Ты редактор газеты Kortex Daily на {now.strftime('%d.%m.%Y')}.\n"
-                "Верни ТОЛЬКО валидный JSON вида:\n"
-                "{\n"
-                '  "world": [{"ref": "w1", "title": "...", "date": "07.12 18:45", "summary": "...", "source": "BBC"}],\n'
-                '  "russia": [...],\n'
-                '  "city": [...]\n'
-                "}\n\n"
-                "Правила:\n"
-                f"{lang_rule}\n"
-                "- В каждом разделе (world, russia, city) отбери 6–7 самых важных, "
-                "разнообразных и свежих новостей строго по фактам из списка (без жёлтой "
-                "прессы, рекламы и дублей; если свежих достойных материалов меньше — "
-                "бери сколько есть, ничего не выдумывай).\n"
-                "- Пользователь НЕ открывает ссылки: выжимка должна полностью раскрывать суть "
-                "(что именно решили/ответили, цифры, даты). БЕЗ тизеров и воды.\n"
-                f"- В city ({city_name}) ставь события этого города/края, не соседних регионов.\n"
-                "- ref: точный код (w1, r2 и т.д.); date: ДД.ММ ЧЧ:ММ; title: 4–8 слов; "
-                "summary: 2 предложения (~130–200 символов) без ссылок и emoji."
+            system_prompt = build_briefing_system_prompt(
+                date_str=now.strftime("%d.%m.%Y"),
+                city_name=city_name,
+                lang_rule=lang_rule,
             )
 
             budgets = ((10, 260), (8, 180), (6, 120))
@@ -384,11 +352,7 @@ class BriefingService:
                                         },
                                         {
                                             "role": "user",
-                                            "content": (
-                                                "Ты написал новости не на русском языке. "
-                                                "Перепиши ВСЕ поля title и summary строго "
-                                                "НА РУССКОМ ЯЗЫКЕ в том же JSON-формате."
-                                            ),
+                                            "content": BRIEFING_RU_RETRY_PROMPT,
                                         },
                                     ],
                                     tools=None,
@@ -450,7 +414,6 @@ class BriefingService:
                 for key in ("world", "russia", "city")
             }
 
-        # Attach verified dates and image URLs from original scraped items
         normalized: dict[str, list[dict[str, Any]]] = {}
         for key in ("world", "russia", "city"):
             items_out: list[dict[str, Any]] = []
@@ -687,7 +650,6 @@ class BriefingService:
         images: dict[str, bytes],
     ) -> list[NewsCardItem]:
         cards: list[NewsCardItem] = []
-        # Lead card gets full photo + up to 5 secondary cards get thumbnails across pages
         photos_used = 0
         for idx, it in enumerate(items[:_MAX_NEWS_PER_SECTION]):
             img_url = str(it.get("image_url") or "")
@@ -724,7 +686,7 @@ class BriefingService:
                 self._reminder_service.get_reminders_between(
                     user_id, day_start, day_end
                 ),
-                self._task_service.list_tasks(user_id, status="pending", limit=10),
+                self._task_service.list_tasks(user_id, status="pending", limit=15),
             )
         else:
             ctx, reminders, tasks = await asyncio.gather(
@@ -732,7 +694,7 @@ class BriefingService:
                 self._reminder_service.get_reminders_between(
                     user_id, day_start, day_end
                 ),
-                self._task_service.list_tasks(user_id, status="pending", limit=10),
+                self._task_service.list_tasks(user_id, status="pending", limit=15),
             )
 
         city_name = ctx.city_name or self._default_city

@@ -25,6 +25,7 @@ from app.services.assistant_service import (
     _parse_router_decision,
     _prepare_image_for_llm,
 )
+from app.services.chat_service import ChatService
 from app.tools.registry import ToolContext, ToolRegistry
 from app.utils.telegram import (
     answer_long,
@@ -183,7 +184,8 @@ async def test_routers_commands_and_chat() -> None:
     assert "голосовой диалог" in msg.answer.await_args.args[0]
 
     msg.answer.reset_mock()
-    await handle_text_message(msg, service)
+    chat_svc = ChatService(service)
+    await handle_text_message(msg, msg.from_user, chat_svc)
     msg.answer.assert_awaited_once_with(
         "Привет! Чем помочь?", parse_mode=ParseMode.HTML
     )
@@ -209,7 +211,7 @@ async def test_routers_commands_and_chat() -> None:
     voice_msg.voice = SimpleNamespace(file_id="voice-1")
     voice_msg.answer = AsyncMock()
 
-    await handle_voice_message(voice_msg, service)
+    await handle_voice_message(voice_msg, voice_msg.from_user, chat_svc)
     sent_text = voice_msg.answer.await_args.args[0]
     assert "🎙 напомни проверить сервер" in sent_text
     assert "Принял голосовое." in sent_text
@@ -600,7 +602,7 @@ async def test_rate_limit_fast_fail_in_router_and_user_message() -> None:
     msg.text = "Привет"
     llm_handler = _BadRequestLLMClient([rate_err])
     svc_handler = AssistantService(llm_handler)
-    await handle_text_message(msg, svc_handler)
+    await handle_text_message(msg, msg.from_user, ChatService(svc_handler))
     msg.answer.assert_awaited_once_with(
         "Лимит запросов или токенов API (429). Попробуй через 11m54s.",
         parse_mode=None,
@@ -693,7 +695,6 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
     )
     assert "<tool_call" not in (parsed_completion.content or "")
 
-    # Also test AssistantService history sanitization and router escalation when model emits XML
     history_repo = MagicMock()
     history_repo.get_recent_messages = AsyncMock(
         return_value=[
@@ -741,7 +742,6 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
     )
     assert res.text == "Репо выглядит солидно."
     assert seen_urls == ["https://github.com/example/project"]
-    # Poisoned historical XML turn must be stripped before reaching LLM
     assert all(
         "<tool_call" not in str(m.get("content", ""))
         for call in escalate_llm.calls
@@ -756,13 +756,11 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
 async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_context() -> (
     None
 ):
-    # Tiny/invalid stub bytes must pass through untouched (preserving test stubs)
     assert _prepare_image_for_llm(b"fake-bytes", "image/jpeg") == (
         b"fake-bytes",
         "image/jpeg",
     )
 
-    # Oversized PNG must be downscaled to <= 1024px max side as JPEG
     large_buf = io.BytesIO()
     Image.new("RGB", (1600, 1200), (24, 90, 180)).save(large_buf, format="PNG")
     oversized_png = large_buf.getvalue()
@@ -824,14 +822,12 @@ async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_c
     )
     assert reply.text == "Обновил #14 и записал заметку."
 
-    # Call 0: text-only intent router, no image payload
     router_call = llm.calls[0]
     assert router_call["model_override"] == "fast-router"
     router_user_text = router_call["messages"][-1]["content"]
     assert "Приложено изображений: 1" in router_user_text
     assert "image_url" not in str(router_call["messages"])
 
-    # Call 1: narrowed schemas (only tasks + notes, not web), compacted JPEG, and injected domain context
     main_call = llm.calls[1]
     tool_names = [t["function"]["name"] for t in main_call["tools"]]
     assert tool_names == ["manage_tasks", "manage_notes"]
@@ -887,7 +883,6 @@ async def test_vision_turn_hands_off_to_text_model_or_summarizes_on_post_tool_42
         },
     )
 
-    # Sub-case A: vision model hits 429 after tool call -> handoff to primary text model succeeds
     llm_handoff = _BadRequestLLMClient(
         [
             tool_call_completion,
@@ -915,7 +910,6 @@ async def test_vision_turn_hands_off_to_text_model_or_summarizes_on_post_tool_42
     assert handoff_call["tools"] is None
     assert "image_url" not in str(handoff_call["messages"])
 
-    # Sub-case B: both vision and primary text handoff hit 429 after tool execution -> local summary
     llm_both_429 = _BadRequestLLMClient(
         [
             tool_call_completion,
@@ -966,7 +960,6 @@ async def test_assistant_expands_routed_tools_and_recovers_from_tool_choice_none
         "manage_notes", "Manage notes", _NoteArgs, _note_handler, domain="notes"
     )
 
-    # Case A: Router restricts to 'tasks', LLM tries registered 'manage_notes' -> expands tool_schemas cleanly
     note_tool_call = LLMCompletion(
         tool_calls=[
             ToolCallInfo(
@@ -1019,7 +1012,6 @@ async def test_assistant_expands_routed_tools_and_recovers_from_tool_choice_none
         "manage_notes",
     }
 
-    # Case B: Tool validation fails twice AND fallback with tools=None triggers 'Tool choice is none' -> safe text
     llm_tool_choice_none = _BadRequestLLMClient(
         [
             _make_bad_request(
@@ -1035,3 +1027,60 @@ async def test_assistant_expands_routed_tools_and_recovers_from_tool_choice_none
     reply_b = await assistant_b.generate_reply("сделай что-нибудь", user_id=101)
     assert "Не удалось выполнить действие" in reply_b.text
     assert llm_tool_choice_none.calls[-1]["tools"] is None
+
+
+async def test_assistant_step_limit_preserves_completed_tools_summary() -> None:
+    class _TaskArgs(BaseModel):
+        title: str = Field(description="Task title")
+
+    registry = ToolRegistry()
+    counter = {"n": 0}
+
+    async def _add_task(ctx: ToolContext, args: _TaskArgs) -> dict[str, Any]:
+        _ = ctx
+        counter["n"] += 1
+        return {"status": "created", "id": counter["n"], "title": args.title}
+
+    registry.register(
+        "manage_tasks", "Manage tasks", _TaskArgs, _add_task, domain="tasks"
+    )
+
+    loop_llm = _BadRequestLLMClient(
+        [
+            LLMCompletion(
+                tool_calls=[
+                    ToolCallInfo(
+                        id=f"c{i}",
+                        name="manage_tasks",
+                        arguments=f'{{"title": "Задача {i}"}}',
+                    )
+                ],
+                raw_message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": f"c{i}",
+                            "type": "function",
+                            "function": {
+                                "name": "manage_tasks",
+                                "arguments": f'{{"title": "Задача {i}"}}',
+                            },
+                        }
+                    ],
+                },
+            )
+            for i in range(1, 4)
+        ]
+    )
+    service = AssistantService(
+        loop_llm,
+        tool_registry=registry,
+        max_tool_iterations=2,
+    )
+    reply = await service.generate_reply("добавь задачи", user_id=101)
+    assert reply.tool_calls_used == 2
+    assert "Превышен лимит шагов" in reply.text
+    assert "Задача 1" in reply.text
+    assert "Задача 2" in reply.text
+    assert "действия выше уже выполнены" in reply.text
