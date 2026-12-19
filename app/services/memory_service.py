@@ -86,11 +86,7 @@ class MemoryService:
             if match.score < min_score:
                 continue
             mem = match.memory
-            created = (
-                mem.created_at.strftime("%Y-%m-%d")
-                if mem.created_at is not None
-                else ""
-            )
+            created = mem.created_at.strftime("%Y-%m-%d") if mem.created_at is not None else ""
             hits.append(
                 MemoryHit(
                     id=mem.id,
@@ -130,9 +126,7 @@ class MemoryService:
         lines: list[str] = []
         total = 0
         for hit in hits:
-            meta = ", ".join(
-                p for p in (f"#{hit.id}", hit.category, hit.created_at) if p
-            )
+            meta = ", ".join(p for p in (f"#{hit.id}", hit.category, hit.created_at) if p)
             line = f"- [{meta}] {hit.content}" if meta else f"- {hit.content}"
             if total + len(line) > max_chars:
                 break
@@ -152,12 +146,8 @@ class MemoryService:
         if not cleaned:
             raise ValueError("Memory content cannot be empty")
 
-        clean_category = (
-            (category.strip()[:64] or "general") if category is not None else None
-        )
-        clean_tags = (
-            [t.strip()[:64] for t in tags if t.strip()] if tags is not None else None
-        )
+        clean_category = (category.strip()[:64] or "general") if category is not None else None
+        clean_tags = [t.strip()[:64] for t in tags if t.strip()] if tags is not None else None
         vector = await self._embedder.embed_passage(cleaned)
 
         async with self._session_maker.begin() as session:

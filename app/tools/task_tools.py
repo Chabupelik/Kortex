@@ -13,9 +13,7 @@ class ManageTasksArgs(BaseModel):
     title: str | None = Field(default=None, description="Task title (add/update)")
     titles: list[str] | None = Field(
         default=None,
-        description=(
-            "Multiple task titles to add in one batch (preferred when adding 2+ tasks)"
-        ),
+        description=("Multiple task titles to add in one batch (preferred when adding 2+ tasks)"),
     )
     project: str | None = Field(default=None, description="Project name")
     deadline: str | None = Field(default=None, description="ISO datetime")
@@ -134,9 +132,7 @@ def register_task_tools(
                 "id": task_or_none.id,
                 "title": task_or_none.title,
                 "project": task_or_none.project,
-                "deadline": (
-                    task_or_none.deadline.isoformat() if task_or_none.deadline else None
-                ),
+                "deadline": (task_or_none.deadline.isoformat() if task_or_none.deadline else None),
             }
 
         target_ids: list[int] = []
@@ -166,9 +162,7 @@ def register_task_tools(
             }
 
         if len(target_ids) == 1 and args.task_ids is None:
-            deleted = await task_service.delete_task(
-                user_id=ctx.user_id, task_id=target_ids[0]
-            )
+            deleted = await task_service.delete_task(user_id=ctx.user_id, task_id=target_ids[0])
             return {
                 "status": "deleted" if deleted else "not_found",
                 "id": target_ids[0],

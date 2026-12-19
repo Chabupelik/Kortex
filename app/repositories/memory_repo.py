@@ -64,10 +64,7 @@ class MemoryRepository(BaseRepository[Memory]):
         if limit <= 0:
             return []
         stmt = (
-            select(Memory)
-            .where(Memory.user_id == user_id)
-            .order_by(Memory.id.desc())
-            .limit(limit)
+            select(Memory).where(Memory.user_id == user_id).order_by(Memory.id.desc()).limit(limit)
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
@@ -152,9 +149,7 @@ class MemoryRepository(BaseRepository[Memory]):
                 ),
                 0.0,
             )
-            hybrid_expr = (
-                vec_score + 0.25 * func.least(10.0 * fts_score, 1.0) + exact_boost
-            )
+            hybrid_expr = vec_score + 0.25 * func.least(10.0 * fts_score, 1.0) + exact_boost
         else:
             hybrid_expr = vec_score + exact_boost
 
@@ -180,17 +175,13 @@ class MemoryRepository(BaseRepository[Memory]):
         result = await self.session.execute(stmt)
         memories = list(result.scalars().all())
 
-        tokens = [
-            re.sub(r"[^\w]", "", t.lower()) for t in query_text.split() if len(t) >= 3
-        ]
+        tokens = [re.sub(r"[^\w]", "", t.lower()) for t in query_text.split() if len(t) >= 3]
         tokens = [t for t in tokens if t]
         matches: list[MemoryMatch] = []
         for entry in memories:
             vec_sim = _cosine_similarity(list(entry.embedding), query_embedding)
             lowered = entry.content.lower()
-            lexical_hits = (
-                sum(1 for t in tokens if t in lowered) / len(tokens) if tokens else 0.0
-            )
+            lexical_hits = sum(1 for t in tokens if t in lowered) / len(tokens) if tokens else 0.0
             exact = 0.2 if query_text.strip().lower() in lowered else 0.0
             score = vec_sim + 0.25 * lexical_hits + exact
             matches.append(MemoryMatch(memory=entry, score=score))

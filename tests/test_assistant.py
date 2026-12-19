@@ -37,9 +37,7 @@ from app.utils.telegram import (
 
 class FakeLLMClient:
     def __init__(self) -> None:
-        self.completions: list[LLMCompletion] = [
-            LLMCompletion(content="Привет! Чем помочь?")
-        ]
+        self.completions: list[LLMCompletion] = [LLMCompletion(content="Привет! Чем помочь?")]
         self.calls: list[list[dict[str, Any]]] = []
         self.transcript = "напомни проверить сервер"
 
@@ -136,9 +134,7 @@ def test_markdown_to_telegram_html_formatting_and_escaping() -> None:
     )
     rendered = markdown_to_telegram_html(raw)
     assert "<b>Итоги</b>" in rendered
-    assert (
-        "• <b>Анализ</b>: <code>my_snake_case</code> и a &lt; b &amp; C++" in rendered
-    )
+    assert "• <b>Анализ</b>: <code>my_snake_case</code> и a &lt; b &amp; C++" in rendered
     assert "<i>Курсив</i>" in rendered
     assert '<a href="https://example.com">ссылка</a>' in rendered
     assert '<pre><code class="language-python">x = 1 &lt; 2</code></pre>' in rendered
@@ -186,9 +182,7 @@ async def test_routers_commands_and_chat() -> None:
     msg.answer.reset_mock()
     chat_svc = ChatService(service)
     await handle_text_message(msg, msg.from_user, chat_svc)
-    msg.answer.assert_awaited_once_with(
-        "Привет! Чем помочь?", parse_mode=ParseMode.HTML
-    )
+    msg.answer.assert_awaited_once_with("Привет! Чем помочь?", parse_mode=ParseMode.HTML)
     sent_system = fake_llm.calls[0][0]["content"]
     sent_user = fake_llm.calls[0][1]["content"]
     assert "Максим" in sent_system
@@ -380,12 +374,8 @@ async def test_intent_router_narrows_domains_forces_required_and_falls_back() ->
         _ = ctx
         return {"deleted": args.value}
 
-    registry.register(
-        "save_memory", "Save memory", _DummyArgs, _mem_handler, domain="memory"
-    )
-    registry.register(
-        "manage_tasks", "Manage tasks", _DummyArgs, _task_handler, domain="tasks"
-    )
+    registry.register("save_memory", "Save memory", _DummyArgs, _mem_handler, domain="memory")
+    registry.register("manage_tasks", "Manage tasks", _DummyArgs, _task_handler, domain="tasks")
 
     assert registry.domains() == ["memory", "tasks"]
     assert len(registry.openai_schemas(domains=["tasks"])) == 1
@@ -396,9 +386,7 @@ async def test_intent_router_narrows_domains_forces_required_and_falls_back() ->
             LLMCompletion(content="Привет!"),
         ]
     )
-    svc_chat = AssistantService(
-        llm_chat, tool_registry=registry, enable_intent_router=True
-    )
+    svc_chat = AssistantService(llm_chat, tool_registry=registry, enable_intent_router=True)
     chat_reply = await svc_chat.generate_reply("Привет!", user_id=101)
     assert chat_reply.text == "Привет!"
     assert llm_chat.calls[0]["response_format"] == {"type": "json_object"}
@@ -492,9 +480,7 @@ def _make_rate_limit_error(
 def _make_auth_error() -> AuthenticationError:
     req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
     resp: Any = httpx.Response(401, request=req, json={"error": {"message": "bad key"}})
-    return AuthenticationError(
-        "bad key", response=resp, body={"error": {"message": "bad key"}}
-    )
+    return AuthenticationError("bad key", response=resp, body={"error": {"message": "bad key"}})
 
 
 async def test_openai_client_rotates_keys_sticky_on_429_and_401() -> None:
@@ -507,17 +493,13 @@ async def test_openai_client_rotates_keys_sticky_on_429_and_401() -> None:
 
     ok_chat = SimpleNamespace(
         choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(content="Ответ со 2-го ключа", tool_calls=[])
-            )
+            SimpleNamespace(message=SimpleNamespace(content="Ответ со 2-го ключа", tool_calls=[]))
         ]
     )
     ok_audio = SimpleNamespace(text="Привет с 3-го ключа")
 
     client1.chat.completions.create = AsyncMock(side_effect=_make_rate_limit_error())
-    client2.chat.completions.create = AsyncMock(
-        side_effect=[ok_chat, _make_auth_error()]
-    )
+    client2.chat.completions.create = AsyncMock(side_effect=[ok_chat, _make_auth_error()])
     client3.chat.completions.create = AsyncMock(
         return_value=SimpleNamespace(
             choices=[
@@ -540,10 +522,7 @@ async def test_openai_client_rotates_keys_sticky_on_429_and_401() -> None:
     client1.chat.completions.create.assert_awaited_once()
     client2.chat.completions.create.assert_awaited_once()
     assert (
-        client2.chat.completions.create.await_args_list[0].kwargs[
-            "max_completion_tokens"
-        ]
-        == 8192
+        client2.chat.completions.create.await_args_list[0].kwargs["max_completion_tokens"] == 8192
     )
 
     res2 = await oc.chat_completion([{"role": "user", "content": "Ещё раз"}])
@@ -585,18 +564,14 @@ async def test_rate_limit_fast_fail_in_router_and_user_message() -> None:
     registry.register("save_memory", "Save", _DummyArgs, _noop, domain="memory")
 
     llm_same_model = _BadRequestLLMClient([rate_err])
-    svc_same = AssistantService(
-        llm_same_model, tool_registry=registry, enable_intent_router=True
-    )
+    svc_same = AssistantService(llm_same_model, tool_registry=registry, enable_intent_router=True)
     with pytest.raises(RateLimitError):
         await svc_same.generate_reply("Привет", user_id=101)
     assert len(llm_same_model.calls) == 1
 
     msg = MagicMock(spec=types.Message)
     msg.answer = AsyncMock()
-    msg.from_user = SimpleNamespace(
-        id=101, full_name="Максим", username=None, language_code="ru"
-    )
+    msg.from_user = SimpleNamespace(id=101, full_name="Максим", username=None, language_code="ru")
     msg.chat = SimpleNamespace(type="private")
     msg.reply_to_message = None
     msg.text = "Привет"
@@ -609,9 +584,7 @@ async def test_rate_limit_fast_fail_in_router_and_user_message() -> None:
     )
 
 
-async def test_casual_banter_uses_livelier_temperature_and_anti_apology_prompt() -> (
-    None
-):
+async def test_casual_banter_uses_livelier_temperature_and_anti_apology_prompt() -> None:
     class _DummyToolArgs(BaseModel):
         query: str = Field(description="Query")
 
@@ -660,11 +633,7 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
     mock_client.chat.completions = MagicMock()
     mock_client.chat.completions.create = AsyncMock(
         return_value=SimpleNamespace(
-            choices=[
-                SimpleNamespace(
-                    message=SimpleNamespace(content=xml_reply, tool_calls=None)
-                )
-            ]
+            choices=[SimpleNamespace(message=SimpleNamespace(content=xml_reply, tool_calls=None))]
         )
     )
 
@@ -689,10 +658,7 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
     )
     assert len(parsed_completion.tool_calls) == 1
     assert parsed_completion.tool_calls[0].name == "fetch_url"
-    assert (
-        '"https://github.com/example/project"'
-        in parsed_completion.tool_calls[0].arguments
-    )
+    assert '"https://github.com/example/project"' in parsed_completion.tool_calls[0].arguments
     assert "<tool_call" not in (parsed_completion.content or "")
 
     history_repo = MagicMock()
@@ -734,12 +700,8 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
             LLMCompletion(content="Репо выглядит солидно."),
         ]
     )
-    svc = AssistantService(
-        escalate_llm, tool_registry=registry, enable_intent_router=True
-    )
-    res = await svc.generate_reply(
-        "Ещё раз глянь", user_id=101, history_repo=history_repo
-    )
+    svc = AssistantService(escalate_llm, tool_registry=registry, enable_intent_router=True)
+    res = await svc.generate_reply("Ещё раз глянь", user_id=101, history_repo=history_repo)
     assert res.text == "Репо выглядит солидно."
     assert seen_urls == ["https://github.com/example/project"]
     assert all(
@@ -753,9 +715,7 @@ async def test_xml_tool_call_recovery_and_history_sanitization() -> None:
     assert "ТИХО вызывай save_memory" in escalate_llm.calls[1]["messages"][0]["content"]
 
 
-async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_context() -> (
-    None
-):
+async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_context() -> None:
     assert _prepare_image_for_llm(b"fake-bytes", "image/jpeg") == (
         b"fake-bytes",
         "image/jpeg",
@@ -799,9 +759,7 @@ async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_c
 
     llm = _BadRequestLLMClient(
         [
-            LLMCompletion(
-                content='{"domains": ["tasks", "notes"], "must_call_tool": true}'
-            ),
+            LLMCompletion(content='{"domains": ["tasks", "notes"], "must_call_tool": true}'),
             LLMCompletion(content="Обновил #14 и записал заметку."),
         ]
     )
@@ -843,9 +801,7 @@ async def test_photo_turn_uses_intent_router_compacts_image_and_injects_domain_c
         assert max(sent_img.size) <= 1024
 
 
-async def test_vision_turn_hands_off_to_text_model_or_summarizes_on_post_tool_429() -> (
-    None
-):
+async def test_vision_turn_hands_off_to_text_model_or_summarizes_on_post_tool_429() -> None:
     class _NoteArgs(BaseModel):
         title: str = Field(description="Title")
 
@@ -855,9 +811,7 @@ async def test_vision_turn_hands_off_to_text_model_or_summarizes_on_post_tool_42
         _ = ctx
         return {"status": "created", "id": 3, "title": args.title}
 
-    registry.register(
-        "manage_notes", "Manage notes", _NoteArgs, _add_note, domain="notes"
-    )
+    registry.register("manage_notes", "Manage notes", _NoteArgs, _add_note, domain="notes")
 
     tool_call_completion = LLMCompletion(
         tool_calls=[
@@ -934,9 +888,7 @@ async def test_vision_turn_hands_off_to_text_model_or_summarizes_on_post_tool_42
     assert "уже выполнены" in reply_b.text
 
 
-async def test_assistant_expands_routed_tools_and_recovers_from_tool_choice_none_400() -> (
-    None
-):
+async def test_assistant_expands_routed_tools_and_recovers_from_tool_choice_none_400() -> None:
     class _TaskArgs(BaseModel):
         title: str = Field(description="Task title")
 
@@ -953,12 +905,8 @@ async def test_assistant_expands_routed_tools_and_recovers_from_tool_choice_none
         _ = ctx
         return {"status": "saved", "id": 7, "title": args.content}
 
-    registry.register(
-        "manage_tasks", "Manage tasks", _TaskArgs, _task_handler, domain="tasks"
-    )
-    registry.register(
-        "manage_notes", "Manage notes", _NoteArgs, _note_handler, domain="notes"
-    )
+    registry.register("manage_tasks", "Manage tasks", _TaskArgs, _task_handler, domain="tasks")
+    registry.register("manage_notes", "Manage notes", _NoteArgs, _note_handler, domain="notes")
 
     note_tool_call = LLMCompletion(
         tool_calls=[
@@ -998,9 +946,7 @@ async def test_assistant_expands_routed_tools_and_recovers_from_tool_choice_none
         tool_registry=registry,
         enable_intent_router=True,
     )
-    reply_a = await assistant_expand.generate_reply(
-        "запиши идею в заметки", user_id=101
-    )
+    reply_a = await assistant_expand.generate_reply("запиши идею в заметки", user_id=101)
     assert reply_a.text == "Сохранил в заметки #7."
     assert reply_a.tool_calls_used == 1
     assert {s["function"]["name"] for s in llm_expand.calls[2]["tools"]} == {
@@ -1041,9 +987,7 @@ async def test_assistant_step_limit_preserves_completed_tools_summary() -> None:
         counter["n"] += 1
         return {"status": "created", "id": counter["n"], "title": args.title}
 
-    registry.register(
-        "manage_tasks", "Manage tasks", _TaskArgs, _add_task, domain="tasks"
-    )
+    registry.register("manage_tasks", "Manage tasks", _TaskArgs, _add_task, domain="tasks")
 
     loop_llm = _BadRequestLLMClient(
         [

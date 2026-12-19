@@ -60,9 +60,7 @@ def register_note_tools(
                 return {"status": "error", "error": "title is required for add"}
             if not args.content or not args.content.strip():
                 return {"status": "error", "error": "content is required for add"}
-            linked_task_id = (
-                args.task_id if (args.task_id and args.task_id > 0) else None
-            )
+            linked_task_id = args.task_id if (args.task_id and args.task_id > 0) else None
             try:
                 note = await note_service.add_note(
                     user_id=ctx.user_id,
@@ -83,9 +81,7 @@ def register_note_tools(
             }
 
         if args.action == "list":
-            filter_task_id = (
-                args.task_id if (args.task_id and args.task_id > 0) else None
-            )
+            filter_task_id = args.task_id if (args.task_id and args.task_id > 0) else None
             unlinked_only = args.task_id == 0
             notes = await note_service.list_notes(
                 user_id=ctx.user_id,
@@ -113,9 +109,7 @@ def register_note_tools(
             return {"status": "error", "error": "note_id is required"}
 
         if args.action == "get":
-            note_or_none = await note_service.get_note(
-                user_id=ctx.user_id, note_id=args.note_id
-            )
+            note_or_none = await note_service.get_note(user_id=ctx.user_id, note_id=args.note_id)
             if note_or_none is None:
                 return {"status": "not_found", "note_id": args.note_id}
             return {
@@ -132,9 +126,7 @@ def register_note_tools(
 
         if args.action == "update":
             update_task_id = args.unlink_task or (args.task_id is not None)
-            new_task_id = (
-                None if (args.unlink_task or args.task_id == 0) else args.task_id
-            )
+            new_task_id = None if (args.unlink_task or args.task_id == 0) else args.task_id
             if (
                 args.title is None
                 and args.content is None
@@ -171,9 +163,7 @@ def register_note_tools(
                 "task_id": updated.task_id,
             }
 
-        deleted = await note_service.delete_note(
-            user_id=ctx.user_id, note_id=args.note_id
-        )
+        deleted = await note_service.delete_note(user_id=ctx.user_id, note_id=args.note_id)
         return {"status": "deleted" if deleted else "not_found", "id": args.note_id}
 
     registry.register(

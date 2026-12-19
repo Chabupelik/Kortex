@@ -179,9 +179,7 @@ async def main() -> None:
     if not settings.openai_api_keys_list:
         raise RuntimeError("OPENAI_API_KEY environment variable is required")
     if not settings.allowed_user_ids_list:
-        logger.warning(
-            "ALLOWED_USER_IDS is empty; all incoming users will be denied access"
-        )
+        logger.warning("ALLOWED_USER_IDS is empty; all incoming users will be denied access")
 
     bot = Bot(
         token=settings.bot_token,
@@ -209,9 +207,7 @@ async def main() -> None:
         await bot.delete_webhook(drop_pending_updates=True)
         await bot.set_my_commands(
             [
-                BotCommand(
-                    command="briefing", description="Брифинг: погода, планы и новости"
-                ),
+                BotCommand(command="briefing", description="Брифинг: погода, планы и новости"),
                 BotCommand(command="notes", description="Заметки и идеи"),
                 BotCommand(command="reminders", description="Активные напоминания"),
                 BotCommand(command="tasks", description="Открытые задачи"),

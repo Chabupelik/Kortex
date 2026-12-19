@@ -12,9 +12,7 @@ from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
 
-_QUANTIZED_E5_MODELS = frozenset(
-    {"intfloat/multilingual-e5-small", "Xenova/multilingual-e5-small"}
-)
+_QUANTIZED_E5_MODELS = frozenset({"intfloat/multilingual-e5-small", "Xenova/multilingual-e5-small"})
 _QUANTIZED_E5_HF_REPO = "Xenova/multilingual-e5-small"
 _QUANTIZED_E5_MODEL_FILE = "onnx/model_quantized.onnx"
 
@@ -62,9 +60,7 @@ class LocalEmbeddingService:
                 PoolingType,
             )
 
-            supported = {
-                item["model"] for item in TextEmbedding.list_supported_models()
-            }
+            supported = {item["model"] for item in TextEmbedding.list_supported_models()}
             if self._model_name not in supported:
                 if self._model_name in _QUANTIZED_E5_MODELS:
                     hf_repo = _QUANTIZED_E5_HF_REPO
@@ -108,8 +104,7 @@ class LocalEmbeddingService:
         with self._lock:
             if (
                 self._model is None
-                or (time.monotonic() - self._last_used)
-                < self._idle_unload_seconds - 0.5
+                or (time.monotonic() - self._last_used) < self._idle_unload_seconds - 0.5
             ):
                 return False
             self._model = None

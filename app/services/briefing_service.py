@@ -305,9 +305,7 @@ class BriefingService:
         ref_map: dict[str, dict[str, Any]] = {}
 
         if self._llm is not None:
-            lang_rule, user_lang_reminder = briefing_language_instruction(
-                self._user_language
-            )
+            lang_rule, user_lang_reminder = briefing_language_instruction(self._user_language)
             system_prompt = build_briefing_system_prompt(
                 date_str=now.strftime("%d.%m.%Y"),
                 city_name=city_name,
@@ -335,9 +333,7 @@ class BriefingService:
                     )
                     parsed = _parse_digest_json(completion.content or "")
                     if parsed and any(parsed.values()):
-                        if self._user_language == "ru" and not _is_cyrillic_digest(
-                            parsed
-                        ):
+                        if self._user_language == "ru" and not _is_cyrillic_digest(parsed):
                             logger.warning(
                                 "Briefing LLM output was not in Russian despite USER_LANGUAGE=ru; retrying translation"
                             )
@@ -359,9 +355,7 @@ class BriefingService:
                                     temperature=0.2,
                                     response_format={"type": "json_object"},
                                 )
-                                retried = _parse_digest_json(
-                                    retry_completion.content or ""
-                                )
+                                retried = _parse_digest_json(retry_completion.content or "")
                                 if retried and any(retried.values()):
                                     parsed = retried
                             except Exception:
@@ -401,9 +395,7 @@ class BriefingService:
                 key: [
                     {
                         "title": str(it.get("title") or "").strip(),
-                        "date": self._format_local_pub(
-                            str(it.get("published_at") or "")
-                        ),
+                        "date": self._format_local_pub(str(it.get("published_at") or "")),
                         "summary": str(it.get("content") or "").strip(),
                         "source": str(it.get("source") or "Источник").strip(),
                         "url": str(it.get("url") or "").strip(),
@@ -435,9 +427,7 @@ class BriefingService:
                     summary = str(ref_item.get("content") or "").strip() or summary
                     source = str(ref_item.get("source") or source).strip()
                 if ref_item is not None:
-                    ref_date = self._format_local_pub(
-                        str(ref_item.get("published_at") or "")
-                    )
+                    ref_date = self._format_local_pub(str(ref_item.get("published_at") or ""))
                     meta: tuple[str, str] | None = (
                         ref_date,
                         str(ref_item.get("image_url") or "").strip(),
@@ -448,9 +438,7 @@ class BriefingService:
                 date_str = (meta[0] if meta and meta[0] else "") or str(
                     raw.get("date") or ""
                 ).strip()
-                img_url = str(raw.get("image_url") or "").strip() or (
-                    meta[1] if meta else ""
-                )
+                img_url = str(raw.get("image_url") or "").strip() or (meta[1] if meta else "")
                 items_out.append(
                     {
                         "title": title,
@@ -486,9 +474,7 @@ class BriefingService:
                     items_out.append(
                         {
                             "title": fallback_title,
-                            "date": self._format_local_pub(
-                                str(it.get("published_at") or "")
-                            ),
+                            "date": self._format_local_pub(str(it.get("published_at") or "")),
                             "summary": str(it.get("content") or "").strip(),
                             "source": str(it.get("source") or "Источник").strip(),
                             "image_url": str(it.get("image_url") or "").strip(),
@@ -515,9 +501,7 @@ class BriefingService:
             rem_lines = ["<b>⏰ Напоминания на сегодня:</b>"]
             for rem in reminders:
                 local_dt = rem.run_at.astimezone(self._tz)
-                rem_lines.append(
-                    f"• {local_dt.strftime('%H:%M')} — {html.escape(rem.text)}"
-                )
+                rem_lines.append(f"• {local_dt.strftime('%H:%M')} — {html.escape(rem.text)}")
             sections.append("\n".join(rem_lines))
         else:
             sections.append("⏰ Напоминаний на сегодня нет.")
@@ -529,7 +513,9 @@ class BriefingService:
                 deadline = ""
                 task_dl = getattr(task, "deadline", None)
                 if task_dl is not None:
-                    deadline = f" <i>(до {task_dl.astimezone(self._tz).strftime('%d.%m %H:%M')})</i>"
+                    deadline = (
+                        f" <i>(до {task_dl.astimezone(self._tz).strftime('%d.%m %H:%M')})</i>"
+                    )
                 task_lines.append(
                     f"• <code>#{task.id}</code> {proj}{html.escape(task.title)}{deadline}"
                 )
@@ -573,9 +559,7 @@ class BriefingService:
                     parts.append(line)
             news_blocks.append("\n\n".join(parts))
 
-        return "━━━━━━━━━━━━━━━\n📰 <b>Свежие новости</b>\n\n" + "\n\n".join(
-            news_blocks
-        )
+        return "━━━━━━━━━━━━━━━\n📰 <b>Свежие новости</b>\n\n" + "\n\n".join(news_blocks)
 
     async def prepare_shared_context(
         self,
@@ -594,9 +578,7 @@ class BriefingService:
                         weather_line = self._weather.format_brief_from_data(raw_weather)
                         weather_overview = _weather_data_to_overview(raw_weather)
                         city_name = (
-                            str(raw_weather.get("city") or self._default_city).strip(
-                                " \t\r\n'’\""
-                            )
+                            str(raw_weather.get("city") or self._default_city).strip(" \t\r\n'’\"")
                             or self._default_city
                         )
                 else:
@@ -622,9 +604,7 @@ class BriefingService:
         if self._web is not None:
             try:
                 news_data = await self._web.fetch_news_digest(city_name, enrich=True)
-                news_sections = await self._curate_news_sections(
-                    ref_now, city_name, news_data
-                )
+                news_sections = await self._curate_news_sections(ref_now, city_name, news_data)
                 image_urls = [
                     str(item.get("image_url") or "")
                     for key in ("world", "russia", "city")
@@ -683,17 +663,13 @@ class BriefingService:
         if shared_context is not None:
             ctx = shared_context
             reminders, tasks = await asyncio.gather(
-                self._reminder_service.get_reminders_between(
-                    user_id, day_start, day_end
-                ),
+                self._reminder_service.get_reminders_between(user_id, day_start, day_end),
                 self._task_service.list_tasks(user_id, status="pending", limit=15),
             )
         else:
             ctx, reminders, tasks = await asyncio.gather(
                 self.prepare_shared_context(ref_now),
-                self._reminder_service.get_reminders_between(
-                    user_id, day_start, day_end
-                ),
+                self._reminder_service.get_reminders_between(user_id, day_start, day_end),
                 self._task_service.list_tasks(user_id, status="pending", limit=15),
             )
 
@@ -747,22 +723,14 @@ class BriefingService:
             issue = NewspaperIssueData(
                 now=ref_now,
                 city_name=city_name,
-                world=self._to_news_cards(
-                    ctx.news_sections.get("world") or [], ctx.images
-                ),
-                russia=self._to_news_cards(
-                    ctx.news_sections.get("russia") or [], ctx.images
-                ),
-                city=self._to_news_cards(
-                    ctx.news_sections.get("city") or [], ctx.images
-                ),
+                world=self._to_news_cards(ctx.news_sections.get("world") or [], ctx.images),
+                russia=self._to_news_cards(ctx.news_sections.get("russia") or [], ctx.images),
+                city=self._to_news_cards(ctx.news_sections.get("city") or [], ctx.images),
             )
             try:
                 pages = await self._renderer.render_issue(issue)
             except Exception:
-                logger.exception(
-                    "Newspaper rendering failed, falling back to HTML text"
-                )
+                logger.exception("Newspaper rendering failed, falling back to HTML text")
                 pages = []
 
         return BriefingPackage(

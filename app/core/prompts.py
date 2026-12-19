@@ -28,9 +28,7 @@ BUSINESS_PRIVATE_CHAT_RULES = (
     "(например: «Имя (@username) в Telegram — ...»), а НЕ размытую фразу «собеседник в этом чате»."
 )
 
-VOICE_INPUT_HINT = (
-    "Ввод: голосовое сообщение (учитывай возможные опечатки распознавания речи)."
-)
+VOICE_INPUT_HINT = "Ввод: голосовое сообщение (учитывай возможные опечатки распознавания речи)."
 
 OPEN_TASKS_CONTEXT_HEADER = (
     "Открытые задачи (для update/complete/delete и привязки заметок сразу бери #id "
@@ -263,9 +261,7 @@ DEFAULT_FORWARD_ANALYZE_PROMPT = (
 
 DEFAULT_BUSINESS_IMAGE_PROMPT = "Разбери контекст и приложенные изображения по делу."
 
-DEFAULT_BUSINESS_CHAT_PROMPT = (
-    "Прокомментируй последнее сообщение или контекст переписки выше."
-)
+DEFAULT_BUSINESS_CHAT_PROMPT = "Прокомментируй последнее сообщение или контекст переписки выше."
 
 
 def format_business_context_empty(chat_label: str) -> str:

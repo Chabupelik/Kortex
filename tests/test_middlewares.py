@@ -29,15 +29,11 @@ async def test_access_middleware_blocks_unauthorized_and_empty_allowlist() -> No
     handler = AsyncMock()
     unauthorized = cast(
         types.TelegramObject,
-        SimpleNamespace(
-            from_user=SimpleNamespace(id=999, is_bot=False, username="stranger")
-        ),
+        SimpleNamespace(from_user=SimpleNamespace(id=999, is_bot=False, username="stranger")),
     )
     bot_user = cast(
         types.TelegramObject,
-        SimpleNamespace(
-            from_user=SimpleNamespace(id=101, is_bot=True, username="somebot")
-        ),
+        SimpleNamespace(from_user=SimpleNamespace(id=101, is_bot=True, username="somebot")),
     )
 
     assert await mw(handler, unauthorized, {}) is None
@@ -47,9 +43,7 @@ async def test_access_middleware_blocks_unauthorized_and_empty_allowlist() -> No
     empty_mw = AccessMiddleware([])
     allowed_looking = cast(
         types.TelegramObject,
-        SimpleNamespace(
-            from_user=SimpleNamespace(id=101, is_bot=False, username="owner")
-        ),
+        SimpleNamespace(from_user=SimpleNamespace(id=101, is_bot=False, username="owner")),
     )
     assert await empty_mw(handler, allowed_looking, {}) is None
 

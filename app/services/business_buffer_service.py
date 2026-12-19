@@ -44,8 +44,7 @@ def extract_business_trigger(
         key=len,
         reverse=True,
     )
-    for word in clean_words:
-        candidates.append(rf"@?{re.escape(word)}")
+    candidates.extend(rf"@?{re.escape(word)}" for word in clean_words)
 
     if not candidates:
         return None
@@ -73,9 +72,7 @@ class BusinessBufferService:
         self._max_chats = max(1, max_chats)
         self._ttl = timedelta(seconds=max(60, ttl_seconds))
         self._connections: dict[str, tuple[int, bool]] = {}
-        self._chats: OrderedDict[tuple[str, int], deque[BusinessBufferedMessage]] = (
-            OrderedDict()
-        )
+        self._chats: OrderedDict[tuple[str, int], deque[BusinessBufferedMessage]] = OrderedDict()
 
     def register_connection(
         self,
@@ -106,9 +103,7 @@ class BusinessBufferService:
         cutoff = now - self._ttl
         while entries:
             ts = entries[0].timestamp
-            ts_utc = (
-                ts.astimezone(UTC) if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
-            )
+            ts_utc = ts.astimezone(UTC) if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
             if ts_utc < cutoff:
                 entries.popleft()
             else:

@@ -293,9 +293,7 @@ def _draw_pill(
 def _format_date_pill(
     raw_date: str,
     now: datetime,
-) -> tuple[
-    str, tuple[int, int, int], tuple[int, int, int], tuple[int, int, int] | None
-]:
+) -> tuple[str, tuple[int, int, int], tuple[int, int, int], tuple[int, int, int] | None]:
     clean_date = _clean_text(raw_date)
     today_str = now.strftime("%d.%m")
     yesterday_str = (now - timedelta(days=1)).strftime("%d.%m")
@@ -455,9 +453,7 @@ class NewspaperRenderer:
         footer_right = "ПОГОДА · ГАРДЕРОБ · ПЛАНЫ"
         draw.text((_PAD, y + 4), footer_left, font=fonts.meta, fill=_MUTED)
         rw = _text_width(draw, footer_right, fonts.meta)
-        draw.text(
-            (_WIDTH - _PAD - rw, y + 4), footer_right, font=fonts.meta, fill=_MUTED
-        )
+        draw.text((_WIDTH - _PAD - rw, y + 4), footer_right, font=fonts.meta, fill=_MUTED)
         return y + 46
 
     def _paint_overview_weather_card(
@@ -547,9 +543,7 @@ class NewspaperRenderer:
             dcond = _clean_text(w.day_condition)
             d_join = ", ".join(p for p in (day_str, dcond) if p)
             detail_lines.extend(
-                _wrap_text(
-                    draw, f"Днём: {d_join}", fonts.body, right_col_w, max_lines=2
-                )
+                _wrap_text(draw, f"Днём: {d_join}", fonts.body, right_col_w, max_lines=2)
             )
         wind_clean = _clean_text(w.wind_ms)
         if wind_clean:
@@ -557,9 +551,7 @@ class NewspaperRenderer:
             gust_clean = _clean_text(w.wind_gusts_ms)
             if gust_clean:
                 wind_str += f" (порывы до {gust_clean} м/с)"
-            detail_lines.extend(
-                _wrap_text(draw, wind_str, fonts.body, right_col_w, max_lines=2)
-            )
+            detail_lines.extend(_wrap_text(draw, wind_str, fonts.body, right_col_w, max_lines=2))
         hum_clean = _clean_text(w.humidity_pct)
         if hum_clean:
             detail_lines.append(f"Влажность: {hum_clean}%")
@@ -577,9 +569,7 @@ class NewspaperRenderer:
         if precip_text:
             precip_badge_w = _text_width(draw, "ОСАДКИ", fonts.badge_bold) + 24
             p_text_w = inner_w - 28 - precip_badge_w - 14
-            precip_lines = _wrap_text(
-                draw, precip_text, fonts.body_small, p_text_w, max_lines=2
-            )
+            precip_lines = _wrap_text(draw, precip_text, fonts.body_small, p_text_w, max_lines=2)
             p_lines_h = max(len(precip_lines), 1) * _line_height(fonts.body_small, 5)
             precip_box_h = max(p_lines_h + 22, 48)
 
@@ -1113,9 +1103,7 @@ class NewspaperRenderer:
         footer_right = f"СТР. {page_num} / {total_pages}"
         draw.text((_PAD, y + 4), footer_left, font=fonts.meta, fill=_MUTED)
         rw = _text_width(draw, footer_right, fonts.meta)
-        draw.text(
-            (_WIDTH - _PAD - rw, y + 4), footer_right, font=fonts.meta, fill=_MUTED
-        )
+        draw.text((_WIDTH - _PAD - rw, y + 4), footer_right, font=fonts.meta, fill=_MUTED)
         return y + 48
 
     def _paint_news_card(
@@ -1139,19 +1127,13 @@ class NewspaperRenderer:
 
         date_text, date_bg, date_fg, date_border = _format_date_pill(item.date, now)
         source_raw = _clean_text(item.source).upper() or "ИСТОЧНИК"
-        source_text = (
-            f"{source_raw[:21].rstrip()}…" if len(source_raw) > 22 else source_raw
-        )
+        source_text = f"{source_raw[:21].rstrip()}…" if len(source_raw) > 22 else source_raw
         num_text = f"{num:02d}"
 
         if is_lead:
             hero_h = 280 if has_img else 0
-            title_lines = _wrap_text(
-                draw, item.title, fonts.lead_title, content_w, max_lines=3
-            )
-            body_lines = _wrap_text(
-                draw, item.summary, fonts.body, content_w, max_lines=6
-            )
+            title_lines = _wrap_text(draw, item.title, fonts.lead_title, content_w, max_lines=3)
+            body_lines = _wrap_text(draw, item.summary, fonts.body, content_w, max_lines=6)
             body_h = (
                 (hero_h + 18 if hero_h else 0)
                 + 38
@@ -1164,12 +1146,8 @@ class NewspaperRenderer:
             thumb_w = 200
             thumb_h = 152
             text_w = content_w - thumb_w - 20 if has_img else content_w
-            title_lines = _wrap_text(
-                draw, item.title, fonts.card_title, text_w, max_lines=3
-            )
-            body_lines = _wrap_text(
-                draw, item.summary, fonts.body_small, text_w, max_lines=5
-            )
+            title_lines = _wrap_text(draw, item.title, fonts.card_title, text_w, max_lines=3)
+            body_lines = _wrap_text(draw, item.summary, fonts.body_small, text_w, max_lines=5)
             text_block_h = (
                 36
                 + len(title_lines) * _line_height(fonts.card_title, 6)
@@ -1213,9 +1191,7 @@ class NewspaperRenderer:
             (71, 85, 105),
         )
         num_area_right = (
-            _WIDTH - _PAD - cpad - 220
-            if (not is_lead and has_img)
-            else _WIDTH - _PAD - cpad
+            _WIDTH - _PAD - cpad - 220 if (not is_lead and has_img) else _WIDTH - _PAD - cpad
         )
         nw = _text_width(draw, num_text, fonts.badge_bold) + 20
         _draw_pill(

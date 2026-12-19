@@ -80,9 +80,7 @@ def format_notes_query_result(
         )
 
     header = (
-        f"<b>Заметки по запросу «{html.escape(arg)}»:</b>"
-        if arg
-        else "<b>Сохранённые заметки:</b>"
+        f"<b>Заметки по запросу «{html.escape(arg)}»:</b>" if arg else "<b>Сохранённые заметки:</b>"
     )
     blocks = [header, *(format_note_block(n, to_local) for n in notes)]
     return "\n\n".join(blocks)
@@ -122,11 +120,7 @@ def format_reminders_list(
         local_when = to_local(rem.run_at)
         fmt = "%d.%m %H:%M:%S" if local_when.second else "%d.%m %H:%M"
         when = local_when.strftime(fmt)
-        cron = (
-            f" (cron: <code>{html.escape(rem.repeat_cron)}</code>)"
-            if rem.repeat_cron
-            else ""
-        )
+        cron = f" (cron: <code>{html.escape(rem.repeat_cron)}</code>)" if rem.repeat_cron else ""
         lines.append(f"• <code>#{rem.id}</code> {when} — {html.escape(rem.text)}{cron}")
     return "\n".join(lines)
 
@@ -138,9 +132,7 @@ def format_forward_count_prompt(count: int) -> str:
         "пересланных сообщения",
         "пересланных сообщений",
     )
-    return (
-        f"📥 Собрал <b>{count}</b> {word}.\nРазобрать сразу или допишешь свой вопрос?"
-    )
+    return f"📥 Собрал <b>{count}</b> {word}.\nРазобрать сразу или допишешь свой вопрос?"
 
 
 def format_sender_name(user: types.User) -> str:

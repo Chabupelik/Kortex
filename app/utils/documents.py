@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import io
 import re
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as DefusedET
 from docx import Document
 from openpyxl import load_workbook
 from pypdf import PdfReader
@@ -150,15 +151,13 @@ def _extract_pptx(data: bytes, max_chars: int) -> str:
             slides.sort(key=lambda item: item[0])
 
             for slide_num, name in slides:
-                root = ET.fromstring(archive.read(name))
+                root = DefusedET.fromstring(archive.read(name))
                 lines: list[str] = []
                 for para in root.iter():
                     if not para.tag.endswith("}p"):
                         continue
                     runs = [
-                        node.text
-                        for node in para.iter()
-                        if node.tag.endswith("}t") and node.text
+                        node.text for node in para.iter() if node.tag.endswith("}t") and node.text
                     ]
                     line = "".join(runs).strip()
                     if line:
@@ -170,7 +169,7 @@ def _extract_pptx(data: bytes, max_chars: int) -> str:
                 total += len(block)
                 if total >= max_chars:
                     break
-    except (zipfile.BadZipFile, ET.ParseError, KeyError) as exc:
+    except (zipfile.BadZipFile, DefusedET.ParseError, DefusedXmlException, KeyError) as exc:
         raise ValueError("Invalid PPTX file") from exc
     return "\n\n".join(parts)
 

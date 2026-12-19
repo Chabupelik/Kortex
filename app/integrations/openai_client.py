@@ -22,9 +22,7 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
-_TOOL_CALL_BLOCK_RE = re.compile(
-    r"<tool_call>\s*([\s\S]*?)\s*</tool_call>", re.IGNORECASE
-)
+_TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>", re.IGNORECASE)
 _QWEN_FUNC_RE = re.compile(
     r"<function=([a-zA-Z0-9_.-]+)\s*>([\s\S]*?)</function>",
     re.IGNORECASE,

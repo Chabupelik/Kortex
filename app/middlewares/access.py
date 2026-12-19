@@ -33,7 +33,11 @@ class AccessMiddleware(BaseMiddleware):
                 try:
                     await event.answer("Доступ запрещён", show_alert=True)
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Failed to answer unauthorized callback query for user_id=%s",
+                        from_user.id,
+                        exc_info=True,
+                    )
             return None
 
         return await handler(event, data)

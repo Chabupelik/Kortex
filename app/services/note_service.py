@@ -79,9 +79,7 @@ class NoteService:
             raise ValueError("Note title cannot be empty")
         if not clean_content:
             raise ValueError("Note content cannot be empty")
-        clean_category = (
-            category.strip()[:64] if category and category.strip() else None
-        )
+        clean_category = category.strip()[:64] if category and category.strip() else None
 
         async with self._session_maker.begin() as session:
             if task_id is not None:
@@ -139,13 +137,9 @@ class NoteService:
 
         if query.kind == "id":
             note = (
-                await self.get_note(user_id, query.note_id)
-                if query.note_id is not None
-                else None
+                await self.get_note(user_id, query.note_id) if query.note_id is not None else None
             )
-            return NoteQueryResult(
-                query=query, notes=[note] if note is not None else []
-            )
+            return NoteQueryResult(query=query, notes=[note] if note is not None else [])
 
         notes = await self.list_notes(
             user_id,
@@ -165,12 +159,8 @@ class NoteService:
         task_id: int | None = None,
         update_task_id: bool = False,
     ) -> Note | None:
-        clean_title = (
-            title.strip()[:200] if title is not None and title.strip() else None
-        )
-        clean_content = (
-            content.strip()[:4000] if content is not None and content.strip() else None
-        )
+        clean_title = title.strip()[:200] if title is not None and title.strip() else None
+        clean_content = content.strip()[:4000] if content is not None and content.strip() else None
         clean_category = category.strip()[:64] if category is not None else None
 
         async with self._session_maker.begin() as session:

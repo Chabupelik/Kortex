@@ -106,9 +106,7 @@ class SchedulerService:
                     max_instances=1,
                 )
             except ValueError:
-                logger.exception(
-                    "Invalid MORNING_DIGEST_CRON '%s'", self._morning_digest_cron
-                )
+                logger.exception("Invalid MORNING_DIGEST_CRON '%s'", self._morning_digest_cron)
         self._scheduler.start()
 
     def stop(self) -> None:

@@ -60,9 +60,7 @@ class _MediaLLMClient:
         response_format: dict[str, Any] | None = None,
     ) -> LLMCompletion:
         _ = (temperature, tool_choice, response_format)
-        self.calls.append(
-            {"messages": messages, "tools": tools, "model_override": model_override}
-        )
+        self.calls.append({"messages": messages, "tools": tools, "model_override": model_override})
         return LLMCompletion(content=self.reply)
 
     async def transcribe_audio(
@@ -75,9 +73,7 @@ class _MediaLLMClient:
 
 
 def test_validate_public_url_blocks_ssrf() -> None:
-    assert (
-        _validate_public_url("https://example.com/path»") == "https://example.com/path"
-    )
+    assert _validate_public_url("https://example.com/path»") == "https://example.com/path"
 
     for bad in (
         "ftp://example.com/file",
@@ -296,9 +292,7 @@ async def test_fetch_news_digest_filters_fresh_and_aggregates_sections() -> None
     with (
         patch.object(web, "fetch_rss_feed", side_effect=_fake_feed),
         patch.object(web, "search_news", new=AsyncMock(return_value=city_search)),
-        patch.object(
-            web, "enrich_news_items", side_effect=lambda items, **kw: items
-        ) as enrich_spy,
+        patch.object(web, "enrich_news_items", side_effect=lambda items, **kw: items) as enrich_spy,
     ):
         await web.fetch_news_digest("Казань", per_section=6, enrich=True)
     assert enrich_spy.await_count == 3
@@ -313,9 +307,7 @@ async def test_fetch_news_digest_filters_fresh_and_aggregates_sections() -> None
     page_client.__aenter__.return_value = page_client
     page_client.get = AsyncMock(return_value=page_resp)
     with (
-        patch(
-            "app.integrations.web._validate_public_url", side_effect=lambda u: u
-        ) as v_spy,
+        patch("app.integrations.web._validate_public_url", side_effect=lambda u: u) as v_spy,
         patch("app.integrations.web.httpx.AsyncClient", return_value=page_client),
     ):
         fetched = await web.fetch_url("github.com/example/repo")
@@ -425,9 +417,7 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
 
     mock_client = AsyncMock()
     mock_client.__aenter__.return_value = mock_client
-    mock_client.get = AsyncMock(
-        side_effect=[geo_resp, forecast_resp, geo_resp, forecast_resp]
-    )
+    mock_client.get = AsyncMock(side_effect=[geo_resp, forecast_resp, geo_resp, forecast_resp])
 
     with patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client):
         full = await weather.get_weather(days=1)
@@ -450,9 +440,7 @@ async def test_weather_integration_formats_forecast_and_brief() -> None:
         ]
     }
     mock_client.get = AsyncMock(side_effect=[geo_latin, forecast_resp])
-    weather_ru = WeatherIntegration(
-        default_city="Казань", timezone_name="Europe/Moscow"
-    )
+    weather_ru = WeatherIntegration(default_city="Казань", timezone_name="Europe/Moscow")
     with patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client):
         _, resolved_city = await weather_ru.get_brief_today_with_city()
     assert resolved_city == "Казань"
@@ -640,9 +628,7 @@ async def test_weather_retries_on_503_and_falls_back_to_met_norway() -> None:
 
     with (
         patch("app.integrations.weather.httpx.AsyncClient", return_value=mock_client),
-        patch(
-            "app.integrations.weather.asyncio.sleep", new_callable=AsyncMock
-        ) as sleep_mock,
+        patch("app.integrations.weather.asyncio.sleep", new_callable=AsyncMock) as sleep_mock,
     ):
         recovered = await weather.get_weather(days=1)
         fallback = await weather.get_weather(days=1)
@@ -697,9 +683,7 @@ def test_document_parsers_and_image_detection() -> None:
     doc = Document()
     doc.add_paragraph("Отчёт по проекту Kortex")
     doc.save(docx_buf)
-    assert "Отчёт по проекту Kortex" in extract_document_text(
-        docx_buf.getvalue(), "notes.docx"
-    )
+    assert "Отчёт по проекту Kortex" in extract_document_text(docx_buf.getvalue(), "notes.docx")
 
     xlsx_buf = io.BytesIO()
     wb = Workbook()
@@ -734,9 +718,7 @@ def test_document_parsers_and_image_detection() -> None:
 
 async def test_photo_and_document_handlers_with_vision_override() -> None:
     llm = _MediaLLMClient()
-    service = AssistantService(
-        llm, vision_model="meta-llama/llama-4-scout-17b-16e-instruct"
-    )
+    service = AssistantService(llm, vision_model="meta-llama/llama-4-scout-17b-16e-instruct")
 
     bot = MagicMock(spec=Bot)
 
@@ -923,26 +905,14 @@ async def test_newspaper_renderer_renders_cards_without_emojis() -> None:
             assert pg_img.height <= 2000
 
 
-async def test_fetch_url_youtube_extracts_metadata_and_subtitles_and_oembed_fallback() -> (
-    None
-):
+async def test_fetch_url_youtube_extracts_metadata_and_subtitles_and_oembed_fallback() -> None:
     assert (
-        extract_youtube_video_id(
-            "https://youtube.com/shorts/6__v0mBSFRw?is=HJN56J-1qNL2ZxFD"
-        )
+        extract_youtube_video_id("https://youtube.com/shorts/6__v0mBSFRw?is=HJN56J-1qNL2ZxFD")
         == "6__v0mBSFRw"
     )
-    assert (
-        extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-        == "dQw4w9WgXcQ"
-    )
-    assert (
-        extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ?t=12") == "dQw4w9WgXcQ"
-    )
-    assert (
-        extract_youtube_video_id("https://m.youtube.com/live/6__v0mBSFRw")
-        == "6__v0mBSFRw"
-    )
+    assert extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    assert extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ?t=12") == "dQw4w9WgXcQ"
+    assert extract_youtube_video_id("https://m.youtube.com/live/6__v0mBSFRw") == "6__v0mBSFRw"
     assert extract_youtube_video_id("https://example.com/shorts/6__v0mBSFRw") is None
 
     web = WebIntegration()
@@ -993,9 +963,7 @@ async def test_fetch_url_youtube_extracts_metadata_and_subtitles_and_oembed_fall
         patch("app.integrations.web._validate_public_url", side_effect=lambda u: u),
         patch("app.integrations.web.httpx.AsyncClient", return_value=mock_client_cm),
     ):
-        res = await web.fetch_url(
-            "https://youtube.com/shorts/6__v0mBSFRw?is=HJN56J-1qNL2ZxFD"
-        )
+        res = await web.fetch_url("https://youtube.com/shorts/6__v0mBSFRw?is=HJN56J-1qNL2ZxFD")
 
     assert res["url"] == "https://www.youtube.com/watch?v=6__v0mBSFRw"
     assert "YouTube видео: Тестовый Shorts" in res["content"]

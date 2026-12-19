@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     embedding_idle_unload_seconds: int = 300
 
     postgres_user: str = "kortex"
-    postgres_password: str = "postgres"
+    postgres_password: str = ""
     postgres_db: str = "kortex_db"
     postgres_host: str = "db"
     postgres_port: int = 5432
@@ -69,11 +69,7 @@ class Settings(BaseSettings):
 
     @property
     def openai_api_keys_list(self) -> list[str]:
-        return list(
-            dict.fromkeys(
-                k.strip() for k in self.openai_api_key.split(",") if k.strip()
-            )
-        )
+        return list(dict.fromkeys(k.strip() for k in self.openai_api_key.split(",") if k.strip()))
 
     @property
     def allowed_user_ids_list(self) -> list[int]:
@@ -82,9 +78,7 @@ class Settings(BaseSettings):
     @property
     def city_rss_urls_list(self) -> list[str]:
         return list(
-            dict.fromkeys(
-                url.strip() for url in self.city_rss_urls.split(",") if url.strip()
-            )
+            dict.fromkeys(url.strip() for url in self.city_rss_urls.split(",") if url.strip())
         )
 
     @property

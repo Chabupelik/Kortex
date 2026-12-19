@@ -28,9 +28,7 @@ class ReminderService:
         repeat_cron: str | None,
         delay_minutes: float | None = None,
     ) -> tuple[datetime, str | None]:
-        clean_cron = (
-            repeat_cron.strip() if repeat_cron and repeat_cron.strip() else None
-        )
+        clean_cron = repeat_cron.strip() if repeat_cron and repeat_cron.strip() else None
         trigger: CronTrigger | None = None
         if clean_cron is not None:
             trigger = CronTrigger.from_crontab(clean_cron, timezone=self._tz)
@@ -56,9 +54,7 @@ class ReminderService:
                 raise ValueError("Cron expression has no upcoming run time")
             return next_fire, clean_cron
 
-        raise ValueError(
-            "Either delay_minutes, run_at ISO datetime, or repeat_cron is required"
-        )
+        raise ValueError("Either delay_minutes, run_at ISO datetime, or repeat_cron is required")
 
     async def create_reminder(
         self,
@@ -71,9 +67,7 @@ class ReminderService:
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("Reminder text cannot be empty")
-        scheduled_at, validated_cron = self.parse_schedule(
-            run_at, repeat_cron, delay_minutes
-        )
+        scheduled_at, validated_cron = self.parse_schedule(run_at, repeat_cron, delay_minutes)
 
         async with self._session_maker.begin() as session:
             repo = ReminderRepository(session)

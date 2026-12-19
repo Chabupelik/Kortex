@@ -52,9 +52,7 @@ def markdown_to_telegram_html(text: str) -> str:
         code = html.escape(match.group(2).rstrip("\r\n"), quote=False)
         if lang:
             safe_lang = html.escape(lang, quote=True)
-            return _store(
-                f'<pre><code class="language-{safe_lang}">{code}</code></pre>'
-            )
+            return _store(f'<pre><code class="language-{safe_lang}">{code}</code></pre>')
         return _store(f"<pre>{code}</pre>")
 
     def _replace_fenced_plain(match: re.Match[str]) -> str:
@@ -127,9 +125,7 @@ async def _send_html_chunks(
         except TelegramBadRequest:
             logger.warning("Telegram HTML parse failed, falling back to plain text")
             plain = html.unescape(re.sub(r"<[^>]+>", "", chunk))
-            for plain_chunk in split_message(
-                plain, max_length=TELEGRAM_MAX_MESSAGE_LENGTH
-            ):
+            for plain_chunk in split_message(plain, max_length=TELEGRAM_MAX_MESSAGE_LENGTH):
                 await send_fn(plain_chunk, None)
 
 
@@ -319,9 +315,7 @@ async def deliver_briefing_to_chat(
 ) -> None:
     await _deliver_briefing(
         pkg,
-        send_photo=lambda filename, data: send_bot_photo_file(
-            bot, chat_id, filename, data
-        ),
+        send_photo=lambda filename, data: send_bot_photo_file(bot, chat_id, filename, data),
         send_album=lambda pages: send_bot_media_album(bot, chat_id, pages),
         send_html=lambda text: send_bot_html_long(bot, chat_id, text),
         target_label=f" to user_id={chat_id}",
@@ -340,9 +334,7 @@ async def send_manual_briefing(
     user_id: int,
     briefing_service: BriefingBuilderProtocol,
 ) -> None:
-    status_msg = await message.answer(
-        "⏳ Собираю выпуск: погода, планы, новости и фото..."
-    )
+    status_msg = await message.answer("⏳ Собираю выпуск: погода, планы, новости и фото...")
     try:
         pkg = await briefing_service.build_briefing_package_for_user(user_id)
     except Exception:
@@ -363,9 +355,7 @@ async def answer_long(
     text: str,
     format_markdown: bool = True,
 ) -> None:
-    chunk_limit = (
-        _MARKDOWN_SPLIT_LENGTH if format_markdown else TELEGRAM_MAX_MESSAGE_LENGTH
-    )
+    chunk_limit = _MARKDOWN_SPLIT_LENGTH if format_markdown else TELEGRAM_MAX_MESSAGE_LENGTH
     for chunk in split_message(text, max_length=chunk_limit):
         if not format_markdown:
             await message.answer(chunk, parse_mode=None)
@@ -373,9 +363,7 @@ async def answer_long(
 
         rendered = markdown_to_telegram_html(chunk)
         if len(rendered) > TELEGRAM_MAX_MESSAGE_LENGTH:
-            for plain_chunk in split_message(
-                chunk, max_length=TELEGRAM_MAX_MESSAGE_LENGTH
-            ):
+            for plain_chunk in split_message(chunk, max_length=TELEGRAM_MAX_MESSAGE_LENGTH):
                 await message.answer(plain_chunk, parse_mode=None)
             continue
 

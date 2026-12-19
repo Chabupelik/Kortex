@@ -63,17 +63,13 @@ def _extract_photo_file_info(
 
 
 def _describe_message_for_buffer(message: types.Message) -> str:
-    text = (
-        getattr(message, "text", None) or getattr(message, "caption", None) or ""
-    ).strip()
+    text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
     media_tag = ""
     if getattr(message, "photo", None):
         media_tag = "[Фото]"
     elif getattr(message, "document", None) is not None:
         doc = message.document
-        name = (
-            (getattr(doc, "file_name", None) or "файл") if doc is not None else "файл"
-        )
+        name = (getattr(doc, "file_name", None) or "файл") if doc is not None else "файл"
         mime = getattr(doc, "mime_type", None) if doc is not None else None
         media_tag = (
             f"[Скриншот/изображение: {name}]"
@@ -134,9 +130,7 @@ async def _deliver_business_reply(
             target_text = plain_fallback
             parse_mode: ParseMode | None = None
         else:
-            html_body = _format_business_chunk_html(
-                chunk, include_header=include_header
-            )
+            html_body = _format_business_chunk_html(chunk, include_header=include_header)
             if len(html_body) > TELEGRAM_MAX_MESSAGE_LENGTH:
                 target_text = plain_fallback
                 parse_mode = None
@@ -210,9 +204,7 @@ class BusinessChatService:
         try:
             conn = await message.bot.get_business_connection(conn_id)
         except Exception:
-            logger.warning(
-                "Failed to verify business_connection_id=%s", conn_id, exc_info=True
-            )
+            logger.warning("Failed to verify business_connection_id=%s", conn_id, exc_info=True)
             return None
 
         if conn.user.id not in allowed_ids:
@@ -359,9 +351,7 @@ class BusinessChatService:
         if user.id not in allowed_ids:
             return
 
-        raw_text = (
-            getattr(message, "text", None) or getattr(message, "caption", None) or ""
-        )
+        raw_text = getattr(message, "text", None) or getattr(message, "caption", None) or ""
         bot_username = await self._resolve_bot_username(bot)
         query = extract_business_trigger(
             raw_text,
@@ -417,9 +407,7 @@ class BusinessChatService:
 
         try:
             if doc is not None and not is_image_document(doc_mime, doc_name):
-                doc_bytes = await download_telegram_file(
-                    bot, doc, getattr(doc, "file_size", None)
-                )
+                doc_bytes = await download_telegram_file(bot, doc, getattr(doc, "file_size", None))
                 if doc_bytes is None:
                     await _deliver_business_reply(
                         message,
@@ -439,9 +427,7 @@ class BusinessChatService:
                 )
             else:
                 effective_query = query or (
-                    DEFAULT_BUSINESS_IMAGE_PROMPT
-                    if images
-                    else DEFAULT_BUSINESS_CHAT_PROMPT
+                    DEFAULT_BUSINESS_IMAGE_PROMPT if images else DEFAULT_BUSINESS_CHAT_PROMPT
                 )
                 reply = await self._assistant.generate_reply(
                     effective_query,

@@ -75,11 +75,7 @@ class ReminderRepository(BaseRepository[Reminder]):
         await self.session.execute(stmt)
 
     async def update_next_run(self, reminder_id: int, next_run_at: datetime) -> None:
-        stmt = (
-            update(Reminder)
-            .where(Reminder.id == reminder_id)
-            .values(run_at=next_run_at)
-        )
+        stmt = update(Reminder).where(Reminder.id == reminder_id).values(run_at=next_run_at)
         await self.session.execute(stmt)
 
     async def cancel_reminder(self, user_id: int, reminder_id: int) -> bool:

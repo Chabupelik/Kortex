@@ -97,9 +97,7 @@ def _prepare_image_for_llm(
             if was_resized:
                 work.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
 
-            if work.mode in {"RGBA", "LA"} or (
-                work.mode == "P" and "transparency" in work.info
-            ):
+            if work.mode in {"RGBA", "LA"} or (work.mode == "P" and "transparency" in work.info):
                 rgba = work.convert("RGBA")
                 bg = Image.new("RGB", rgba.size, (255, 255, 255))
                 bg.paste(rgba, mask=rgba.getchannel("A"))
@@ -124,9 +122,7 @@ def _strip_model_markup(text: str) -> str:
     if not text:
         return ""
     cleaned = _INTERNAL_MARKUP_RE.sub("", text)
-    return re.sub(
-        r"</?(?:think|tool_call|function|parameter)[^>]*>", "", cleaned
-    ).strip()
+    return re.sub(r"</?(?:think|tool_call|function|parameter)[^>]*>", "", cleaned).strip()
 
 
 def _parse_router_decision(
@@ -230,8 +226,7 @@ def _strip_images_from_messages(
     for msg in messages:
         content = msg.get("content")
         if isinstance(content, list) and any(
-            isinstance(part, dict) and part.get("type") == "image_url"
-            for part in content
+            isinstance(part, dict) and part.get("type") == "image_url" for part in content
         ):
             text_parts = [
                 str(part.get("text") or "").strip()
@@ -276,11 +271,7 @@ def _format_completed_tools_fallback(
             raw_label = payload.get("title") or payload.get("content")
             if isinstance(raw_label, str) and raw_label.strip():
                 clean_label = raw_label.strip()
-                label = (
-                    f"{clean_label[:80].rstrip()}…"
-                    if len(clean_label) > 80
-                    else clean_label
-                )
+                label = f"{clean_label[:80].rstrip()}…" if len(clean_label) > 80 else clean_label
         details = [status]
         if item_id is not None:
             details.append(f"#{item_id}")
@@ -429,13 +420,9 @@ class AssistantService:
             return ""
 
         blocks: list[str] = []
-        if (
-            "tasks" in domains or "notes" in domains
-        ) and self._task_service is not None:
+        if ("tasks" in domains or "notes" in domains) and self._task_service is not None:
             try:
-                pending = await self._task_service.list_tasks(
-                    user_id, status="pending", limit=25
-                )
+                pending = await self._task_service.list_tasks(user_id, status="pending", limit=25)
                 note_counts = (
                     await self._task_service.count_notes_for_tasks(
                         user_id, [task.id for task in pending]
@@ -457,14 +444,10 @@ class AssistantService:
                     for task in pending:
                         proj = f"[{task.project}] " if task.project else ""
                         title_preview = (
-                            f"{task.title[:120].rstrip()}…"
-                            if len(task.title) > 120
-                            else task.title
+                            f"{task.title[:120].rstrip()}…" if len(task.title) > 120 else task.title
                         )
                         cnt = note_counts.get(task.id, 0)
-                        task_lines.append(
-                            f"• #{task.id} {proj}{title_preview} (заметок: {cnt})"
-                        )
+                        task_lines.append(f"• #{task.id} {proj}{title_preview} (заметок: {cnt})")
                     blocks.append("\n".join(task_lines))
 
         if "notes" in domains and self._note_service is not None:
@@ -482,20 +465,12 @@ class AssistantService:
                 else:
                     note_lines = [SAVED_NOTES_CONTEXT_HEADER]
                     for note in notes:
-                        task_tag = (
-                            f"[задача #{note.task_id}] "
-                            if note.task_id is not None
-                            else ""
-                        )
+                        task_tag = f"[задача #{note.task_id}] " if note.task_id is not None else ""
                         cat = f"[{note.category}] " if note.category else ""
                         title_preview = (
-                            f"{note.title[:80].rstrip()}…"
-                            if len(note.title) > 80
-                            else note.title
+                            f"{note.title[:80].rstrip()}…" if len(note.title) > 80 else note.title
                         )
-                        note_lines.append(
-                            f"• #{note.id} {task_tag}{cat}{title_preview}"
-                        )
+                        note_lines.append(f"• #{note.id} {task_tag}{cat}{title_preview}")
                     blocks.append("\n".join(note_lines))
 
         return "\n".join(blocks)
@@ -513,9 +488,7 @@ class AssistantService:
             if item.role not in {"user", "assistant"} or not item.content:
                 continue
             item_content = (
-                _strip_model_markup(item.content)
-                if item.role == "assistant"
-                else item.content
+                _strip_model_markup(item.content) if item.role == "assistant" else item.content
             )
             if not item_content:
                 continue
@@ -537,9 +510,7 @@ class AssistantService:
             return []
 
         if history_repo is not None:
-            recent = await history_repo.get_recent_messages(
-                user_id, limit=self._history_limit
-            )
+            recent = await history_repo.get_recent_messages(user_id, limit=self._history_limit)
             return self._trim_history(recent)
 
         if self._session_maker is None:
@@ -593,9 +564,7 @@ class AssistantService:
 
         cleaned = user_text.strip()
         if not cleaned and not attached_images:
-            return AssistantReply(
-                text="Пришли текстовый запрос, файл, фото или голосовое."
-            )
+            return AssistantReply(text="Пришли текстовый запрос, файл, фото или голосовое.")
 
         effective_user_id = (
             user_id
@@ -612,9 +581,9 @@ class AssistantService:
         reply_to_text = user_context.reply_to_text if user_context is not None else None
         rag_context = ""
         if self._memory_service is not None and effective_user_id is not None:
-            rag_query = "\n".join(
-                part for part in (cleaned, reply_to_text, extra_context) if part
-            )[:1000]
+            rag_query = "\n".join(part for part in (cleaned, reply_to_text, extra_context) if part)[
+                :1000
+            ]
             rag_context = await self._memory_service.format_context_memories(
                 effective_user_id, rag_query
             )
@@ -656,9 +625,7 @@ class AssistantService:
                     }
                 )
             user_message_content = parts
-            saved_user_content = (
-                f"[Изображение ({len(attached_images)})] {saved_user_content}"
-            )
+            saved_user_content = f"[Изображение ({len(attached_images)})] {saved_user_content}"
             if self._vision_model:
                 model_override = self._vision_model
 
@@ -691,17 +658,13 @@ class AssistantService:
                 if not selected_domains:
                     tool_schemas = None
                 else:
-                    narrowed = self._tool_registry.openai_schemas(
-                        domains=selected_domains
-                    )
+                    narrowed = self._tool_registry.openai_schemas(domains=selected_domains)
                     if narrowed:
                         tool_schemas = narrowed
                         if must_call_tool:
                             first_step_tool_choice = "required"
 
-        domain_context = await self._load_domain_context(
-            effective_user_id, selected_domains
-        )
+        domain_context = await self._load_domain_context(effective_user_id, selected_domains)
         system_prompt = self._build_system_prompt(
             user_context=user_context,
             loaded_history_count=len(history_messages),
@@ -889,10 +852,7 @@ class AssistantService:
         if has_succeeded:
             fallback_text = _format_completed_tools_fallback(
                 executed_tools,
-                footer=(
-                    "Превышен лимит шагов обработки запроса — "
-                    "действия выше уже выполнены."
-                ),
+                footer=("Превышен лимит шагов обработки запроса — действия выше уже выполнены."),
             )
             if use_dialog_history:
                 await self._save_turn(
@@ -1007,9 +967,7 @@ class AssistantService:
             )
 
         doc_block = f"[Документ: {filename}]\n{extracted}"
-        combined_extra = (
-            f"{extra_context}\n\n{doc_block}" if extra_context else doc_block
-        )
+        combined_extra = f"{extra_context}\n\n{doc_block}" if extra_context else doc_block
         prompt = (caption or "").strip() or build_default_document_prompt(filename)
         return await self.generate_reply(
             prompt,
@@ -1071,9 +1029,7 @@ class AssistantService:
         except RateLimitError:
             if not self._router_model:
                 raise
-            logger.warning(
-                "Router model rate-limited, falling back to main model with all tools"
-            )
+            logger.warning("Router model rate-limited, falling back to main model with all tools")
             return None, False
         except Exception:
             logger.warning(
@@ -1140,9 +1096,7 @@ class AssistantService:
                     existing = set(_extract_tool_names(tool_schemas))
                     extra = [
                         schema
-                        for schema in self._tool_registry.openai_schemas(
-                            domains=[missing_domain]
-                        )
+                        for schema in self._tool_registry.openai_schemas(domains=[missing_domain])
                         if schema.get("function", {}).get("name") not in existing
                     ]
                     if extra:

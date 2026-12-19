@@ -283,9 +283,7 @@ def build_outfit_advice(data: dict[str, Any]) -> tuple[str, str]:
     hourly = data.get("hourly_next_24h") or []
 
     feels_vals = [
-        float(v)
-        for v in (cur.get("feels_like_c"), cur.get("temp_c"))
-        if isinstance(v, int | float)
+        float(v) for v in (cur.get("feels_like_c"), cur.get("temp_c")) if isinstance(v, int | float)
     ]
     effective_temp = min(feels_vals) if feels_vals else 10.0
 
@@ -400,9 +398,7 @@ class WeatherIntegration:
 
             loc = locations[0]
             raw_loc_name = str(loc.get("name") or target_city).strip(" \t\r\n'’\"")
-            if _CYRILLIC_RE.search(target_city) and not _CYRILLIC_RE.search(
-                raw_loc_name
-            ):
+            if _CYRILLIC_RE.search(target_city) and not _CYRILLIC_RE.search(raw_loc_name):
                 display_city = target_city
             else:
                 display_city = raw_loc_name or target_city
@@ -465,12 +461,8 @@ class WeatherIntegration:
                     "date": day_str,
                     "temp_min_c": t_min[idx] if idx < len(t_min) else None,
                     "temp_max_c": t_max[idx] if idx < len(t_max) else None,
-                    "precip_prob_pct": precip_prob[idx]
-                    if idx < len(precip_prob)
-                    else None,
-                    "precipitation_sum_mm": precip_sum[idx]
-                    if idx < len(precip_sum)
-                    else None,
+                    "precip_prob_pct": precip_prob[idx] if idx < len(precip_prob) else None,
+                    "precipitation_sum_mm": precip_sum[idx] if idx < len(precip_sum) else None,
                     "wind_max_ms": d_wind_max[idx] if idx < len(d_wind_max) else None,
                     "weather_code": d_code if isinstance(d_code, int) else None,
                     "condition": _describe_wmo(d_code),
@@ -501,9 +493,7 @@ class WeatherIntegration:
                     "time": str(h_times[idx])[11:16],
                     "temp_c": h_temps[idx] if idx < len(h_temps) else None,
                     "precip_prob_pct": h_precip[idx] if idx < len(h_precip) else None,
-                    "precipitation_mm": h_precip_mm[idx]
-                    if idx < len(h_precip_mm)
-                    else None,
+                    "precipitation_mm": h_precip_mm[idx] if idx < len(h_precip_mm) else None,
                     "wind_ms": h_wind[idx] if idx < len(h_wind) else None,
                     "weather_code": h_code if isinstance(h_code, int) else None,
                     "condition": _describe_wmo(h_code),
@@ -612,9 +602,7 @@ class WeatherIntegration:
             seen_times.add(s_dt)
             s_details = (s_data.get("instant") or {}).get("details") or {}
             s_next = s_data.get("next_1_hours") or s_data.get("next_6_hours") or {}
-            s_code = _met_symbol_to_wmo(
-                (s_next.get("summary") or {}).get("symbol_code")
-            )
+            s_code = _met_symbol_to_wmo((s_next.get("summary") or {}).get("symbol_code"))
             s_precip = (s_next.get("details") or {}).get("precipitation_amount")
             hourly_forecast.append(
                 {
@@ -786,9 +774,7 @@ class WeatherIntegration:
         if data.get("status") != "ok":
             return "", self._default_city
 
-        return self.format_brief_from_data(data), str(
-            data.get("city") or self._default_city
-        )
+        return self.format_brief_from_data(data), str(data.get("city") or self._default_city)
 
     async def format_brief_today(self) -> str:
         brief, _ = await self.get_brief_today_with_city()

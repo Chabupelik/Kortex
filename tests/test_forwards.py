@@ -54,9 +54,7 @@ def test_forward_origin_formatting() -> None:
 
     user_origin = types.MessageOriginUser(
         date=dt,
-        sender_user=types.User(
-            id=1, is_bot=False, first_name="Иван", username="ivan_dev"
-        ),
+        sender_user=types.User(id=1, is_bot=False, first_name="Иван", username="ivan_dev"),
     )
     hidden_origin = types.MessageOriginHiddenUser(
         date=dt,
@@ -69,9 +67,10 @@ def test_forward_origin_formatting() -> None:
         author_signature="Редактор",
     )
 
-    assert svc.format_origin(
-        cast(types.Message, SimpleNamespace(forward_origin=user_origin))
-    ) == ("Иван (@ivan_dev)", "06.12 14:20")
+    assert svc.format_origin(cast(types.Message, SimpleNamespace(forward_origin=user_origin))) == (
+        "Иван (@ivan_dev)",
+        "06.12 14:20",
+    )
     assert svc.format_origin(
         cast(types.Message, SimpleNamespace(forward_origin=hidden_origin))
     ) == ("Скрытый Автор", "06.12 14:20")
@@ -142,9 +141,7 @@ async def test_forwarded_burst_prompts_once_and_attaches_to_followup() -> None:
     assert "Сообщение #1" in user_prompt
     assert "Сообщение #6" in user_prompt
     assert "Что она хотела сказать?" in user_prompt
-    followup.answer.assert_awaited_once_with(
-        "Краткий разбор готов.", parse_mode=ParseMode.HTML
-    )
+    followup.answer.assert_awaited_once_with("Краткий разбор готов.", parse_mode=ParseMode.HTML)
     await buffer.stop()
 
 
@@ -180,9 +177,7 @@ async def test_forwarded_callbacks_analyze_and_cancel() -> None:
     analyze_call.answer.assert_awaited_once_with("Разбираю...")
     prompt_msg.edit_text.assert_awaited_once()
     assert "[Пересланные сообщения]:" in llm.calls[0][-1]["content"]
-    prompt_msg.answer.assert_awaited_once_with(
-        "Краткий разбор готов.", parse_mode=ParseMode.HTML
-    )
+    prompt_msg.answer.assert_awaited_once_with("Краткий разбор готов.", parse_mode=ParseMode.HTML)
 
     buffer.enqueue(
         user_id=101,

@@ -71,11 +71,7 @@ class ForwardBufferService:
         sent_at: str | None = None
         origin_date: datetime | None = getattr(origin, "date", None)
         if origin_date is not None:
-            local_dt = (
-                origin_date.astimezone(self._tz)
-                if self._tz is not None
-                else origin_date
-            )
+            local_dt = origin_date.astimezone(self._tz) if self._tz is not None else origin_date
             sent_at = local_dt.strftime("%d.%m %H:%M")
 
         if isinstance(origin, types.MessageOriginUser):
@@ -144,9 +140,7 @@ class ForwardBufferService:
         except asyncio.CancelledError:
             return
         except Exception:
-            logger.exception(
-                "Failed to flush forwarded message batch for user_id=%s", user_id
-            )
+            logger.exception("Failed to flush forwarded message batch for user_id=%s", user_id)
         finally:
             current = asyncio.current_task()
             if self._timers.get(user_id) is current:
@@ -192,9 +186,7 @@ class ForwardBufferService:
             return None
 
         images = [
-            (item.image_bytes, item.image_mime)
-            for item in items
-            if item.image_bytes is not None
+            (item.image_bytes, item.image_mime) for item in items if item.image_bytes is not None
         ][:_MAX_FORWARD_IMAGES]
 
         return PoppedForwards(

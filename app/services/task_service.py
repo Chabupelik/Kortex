@@ -75,17 +75,15 @@ class TaskService:
 
         async with self._session_maker.begin() as session:
             repo = TaskRepository(session)
-            created: list[Task] = []
-            for title in clean_titles:
-                created.append(
-                    await repo.create_task(
-                        user_id=user_id,
-                        title=title,
-                        project=clean_project,
-                        deadline=parsed_deadline,
-                    )
+            return [
+                await repo.create_task(
+                    user_id=user_id,
+                    title=title,
+                    project=clean_project,
+                    deadline=parsed_deadline,
                 )
-            return created
+                for title in clean_titles
+            ]
 
     async def list_tasks(
         self,
@@ -123,8 +121,7 @@ class TaskService:
                 user_id, [task.id for task in tasks]
             )
             return [
-                TaskWithNoteCount(task=task, notes_count=counts.get(task.id, 0))
-                for task in tasks
+                TaskWithNoteCount(task=task, notes_count=counts.get(task.id, 0)) for task in tasks
             ]
 
     async def update_task(
@@ -145,18 +142,14 @@ class TaskService:
 
         update_project = project is not None
         clean_project = (
-            (project.strip()[:100] or None)
-            if update_project and project is not None
-            else None
+            (project.strip()[:100] or None) if update_project and project is not None else None
         )
 
         update_deadline = deadline is not None
         parsed_deadline = self.parse_deadline(deadline) if update_deadline else None
 
         if clean_title is None and not update_project and not update_deadline:
-            raise ValueError(
-                "At least one field (title, project, deadline) is required for update"
-            )
+            raise ValueError("At least one field (title, project, deadline) is required for update")
 
         async with self._session_maker.begin() as session:
             repo = TaskRepository(session)
@@ -223,6 +216,4 @@ class TaskService:
         if not task_ids:
             return {}
         async with self._session_maker() as session:
-            return await NoteRepository(session).count_notes_by_task_ids(
-                user_id, task_ids
-            )
+            return await NoteRepository(session).count_notes_by_task_ids(user_id, task_ids)

@@ -50,6 +50,4 @@ async def clear_command(
         forward_buffer.clear(user.id)
 
     deleted = await assistant_service.clear_history(user.id)
-    await message.answer(
-        f"Контекст диалога очищен (удалено сообщений: <b>{deleted}</b>)."
-    )
+    await message.answer(f"Контекст диалога очищен (удалено сообщений: <b>{deleted}</b>).")

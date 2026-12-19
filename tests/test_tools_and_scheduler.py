@@ -63,9 +63,7 @@ class _DeterministicEmbedder:
             1.0 if "spake2" in lowered or "крипт" in lowered else 0.0,
             1.0 if "wispr" in lowered or "сертификат" in lowered else 0.0,
             1.0 if "vps" in lowered or "порт" in lowered else 0.0,
-            1.0
-            if any(w in lowered for w in ("девушк", "лет", "максим", "др"))
-            else 0.0,
+            1.0 if any(w in lowered for w in ("девушк", "лет", "максим", "др")) else 0.0,
         ] + [0.0] * 380
 
 
@@ -99,9 +97,7 @@ class _ToolLLMClient:
 
 
 @pytest.fixture
-async def stage3_session_maker() -> AsyncGenerator[
-    async_sessionmaker[AsyncSession], None
-]:
+async def stage3_session_maker() -> AsyncGenerator[async_sessionmaker[AsyncSession], None]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -134,9 +130,7 @@ async def test_tool_registry_schemas_validation_and_truncation() -> None:
     bad = await registry.execute("demo", "{}", ToolContext(user_id=101))
     assert "validation_error" in bad
 
-    truncated = await registry.execute(
-        "demo", '{"query": "ok"}', ToolContext(user_id=101)
-    )
+    truncated = await registry.execute("demo", '{"query": "ok"}', ToolContext(user_id=101))
     assert truncated.endswith("...[truncated]")
     assert len(truncated) <= 235
 
@@ -550,9 +544,7 @@ async def test_briefing_service_includes_news_and_manual_command(
     await task_svc.add_task(101, "Проверить деплой", project="Kortex")
 
     now = datetime.now(UTC)
-    real_weather = WeatherIntegration(
-        default_city="Moscow", timezone_name="Europe/Moscow"
-    )
+    real_weather = WeatherIntegration(default_city="Moscow", timezone_name="Europe/Moscow")
     real_weather.get_weather = AsyncMock(  # type: ignore[method-assign]
         return_value={
             "status": "ok",
@@ -785,9 +777,7 @@ async def test_briefing_service_includes_news_and_manual_command(
         },
     )
     assert retry_llm.chat_completion.await_count == 2
-    first_prompt = retry_llm.chat_completion.await_args_list[0].kwargs["messages"][1][
-        "content"
-    ]
+    first_prompt = retry_llm.chat_completion.await_args_list[0].kwargs["messages"][1]["content"]
     assert "[w1]" in first_prompt
     assert "%D1%81" not in first_prompt
     assert curated_retry["world"][0]["image_url"] == "https://example.com/w1.jpg"
@@ -806,9 +796,7 @@ async def test_briefing_service_includes_news_and_manual_command(
     six_llm = MagicMock()
     six_llm.chat_completion = AsyncMock(
         return_value=LLMCompletion(
-            content=json.dumps(
-                {"world": six_world, "russia": [], "city": []}, ensure_ascii=False
-            )
+            content=json.dumps({"world": six_world, "russia": [], "city": []}, ensure_ascii=False)
         )
     )
     six_briefing = BriefingService(
@@ -993,9 +981,7 @@ async def test_briefing_enforces_user_language_retry_and_rss_fallback(
     )
     res_ru = await ru_briefing._curate_news_sections(now, "Москва", raw_news)
     assert retry_llm.chat_completion.await_count == 2
-    first_sys = retry_llm.chat_completion.await_args_list[0].kwargs["messages"][0][
-        "content"
-    ]
+    first_sys = retry_llm.chat_completion.await_args_list[0].kwargs["messages"][0]["content"]
     assert "СТРОГО на русском языке" in first_sys
     assert res_ru["russia"][0]["title"] == "РФ и Украина провели обмен"
 
@@ -1014,9 +1000,7 @@ async def test_briefing_enforces_user_language_retry_and_rss_fallback(
         default_city="Moscow",
         user_language="ru",
     )
-    res_preserved = await ru_fallback_briefing._curate_news_sections(
-        now, "Москва", raw_news
-    )
+    res_preserved = await ru_fallback_briefing._curate_news_sections(now, "Москва", raw_news)
     assert res_preserved["world"][0]["title"] == "Саммит в Европе завершён"
     assert res_preserved["russia"][0]["title"] == "Обмен пленными между РФ и Украиной"
 
@@ -1087,12 +1071,8 @@ async def test_notes_service_tool_and_command(
         enable_intent_router=True,
     )
     await assistant.generate_reply("запиши эту идею", user_id=101)
-    router_prompt = disambig_llm.chat_completion.await_args_list[0].kwargs["messages"][
-        0
-    ]["content"]
-    main_prompt = disambig_llm.chat_completion.await_args_list[1].kwargs["messages"][0][
-        "content"
-    ]
+    router_prompt = disambig_llm.chat_completion.await_args_list[0].kwargs["messages"][0]["content"]
+    main_prompt = disambig_llm.chat_completion.await_args_list[1].kwargs["messages"][0]["content"]
     assert "выбери notes (НЕ tasks!)" in router_prompt
     assert "НЕ ПУТАЙ" in main_prompt
     assert "manage_notes" in main_prompt
@@ -1129,33 +1109,25 @@ async def test_notes_service_tool_and_command(
     msg.from_user = SimpleNamespace(id=101)
     msg.answer = AsyncMock()
     msg.text = "/notes"
-    await notes_command(
-        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
-    )
+    await notes_command(msg, msg.from_user, note_svc, parse_note_command_text(msg.text or ""))
     list_text = msg.answer.await_args.args[0]
     assert "Privacy-first счётчик уникальных визитов" in list_text
     assert f"#{note_id}" in list_text
     assert "бэкенд" in list_text
     assert "HMAC-SHA256" in list_text
-    assert (
-        "• Считать <code>HMAC-SHA256(daily_salt, ip + user_agent)</code>" in list_text
-    )
+    assert "• Считать <code>HMAC-SHA256(daily_salt, ip + user_agent)</code>" in list_text
     assert "&lt;visitor_key&gt;" in list_text
     assert '<pre><code class="language-python">key = hmac.new' in list_text
     assert "```" not in list_text
 
     msg.answer.reset_mock()
     msg.text = f"/notes #{note_id}"
-    await notes_command(
-        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
-    )
+    await notes_command(msg, msg.from_user, note_svc, parse_note_command_text(msg.text or ""))
     assert "Privacy-first счётчик уникальных визитов" in msg.answer.await_args.args[0]
 
     msg.answer.reset_mock()
     msg.text = "/notes несуществующийзапрос"
-    await notes_command(
-        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
-    )
+    await notes_command(msg, msg.from_user, note_svc, parse_note_command_text(msg.text or ""))
     assert "не найдено" in msg.answer.await_args.args[0]
 
     deleted_res = json.loads(
@@ -1169,9 +1141,7 @@ async def test_notes_service_tool_and_command(
 
     msg.answer.reset_mock()
     msg.text = "/notes"
-    await notes_command(
-        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
-    )
+    await notes_command(msg, msg.from_user, note_svc, parse_note_command_text(msg.text or ""))
     assert "пока нет" in msg.answer.await_args.args[0]
 
 
@@ -1396,9 +1366,7 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
 
     msg.answer.reset_mock()
     msg.text = f"/notes task #{task_a.id}"
-    await notes_command(
-        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
-    )
+    await notes_command(msg, msg.from_user, note_svc, parse_note_command_text(msg.text or ""))
     notes_a_msg = msg.answer.await_args.args[0]
     assert f"Заметки по задаче #{task_a.id}" in notes_a_msg
     assert f"задача #{task_a.id}" in notes_a_msg
@@ -1407,12 +1375,9 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
 
     msg.answer.reset_mock()
     msg.text = f"/notes задача {task_b.id}"
-    await notes_command(
-        msg, msg.from_user, note_svc, parse_note_command_text(msg.text or "")
-    )
+    await notes_command(msg, msg.from_user, note_svc, parse_note_command_text(msg.text or ""))
     assert (
-        f"Заметок по задаче <code>#{task_b.id}</code> пока нет."
-        in (msg.answer.await_args.args[0])
+        f"Заметок по задаче <code>#{task_b.id}</code> пока нет." in (msg.answer.await_args.args[0])
     )
 
     assistant = AssistantService(
@@ -1441,9 +1406,7 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     assert relinked["status"] == "updated"
     assert relinked["task_id"] == task_b.id
 
-    counts_after_relink = await task_svc.count_notes_for_tasks(
-        101, [task_a.id, task_b.id]
-    )
+    counts_after_relink = await task_svc.count_notes_for_tasks(101, [task_a.id, task_b.id])
     assert counts_after_relink.get(task_a.id, 0) == 0
     assert counts_after_relink.get(task_b.id, 0) == 1
 
@@ -1462,13 +1425,9 @@ async def test_notes_task_linking_filtering_relinking_and_counts(
     )
     assert detached["status"] == "updated"
     assert detached["task_id"] is None
-    assert (await task_svc.count_notes_for_tasks(101, [task_b.id])).get(
-        task_b.id, 0
-    ) == 0
+    assert (await task_svc.count_notes_for_tasks(101, [task_b.id])).get(task_b.id, 0) == 0
 
-    await note_svc.update_note(
-        101, linked_note_id, task_id=task_b.id, update_task_id=True
-    )
+    await note_svc.update_note(101, linked_note_id, task_id=task_b.id, update_task_id=True)
     assert await task_svc.delete_task(101, task_b.id) is True
     surviving_note = await note_svc.get_note(101, linked_note_id)
     assert surviving_note is not None

@@ -6,17 +6,21 @@ import ipaddress
 import logging
 import re
 import socket
-import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 import trafilatura
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as DefusedET
+
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
 
 from app.core.config import normalize_user_language
 from app.core.prompts import (
@@ -88,7 +92,7 @@ def _validate_public_url(url: str) -> str:
         raise ValueError("Only http/https URLs with a valid hostname are allowed")
 
     host = parsed.hostname.lower()
-    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"} or host.endswith(".local"):
+    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"} or host.endswith(".local"):  # noqa: S104
         raise ValueError("Access to local/internal hosts is forbidden")
 
     try:
@@ -214,9 +218,9 @@ _OG_IMAGE_CONTENT_FIRST_RE = re.compile(
 
 
 def _extract_og_image(html_text: str, base_url: str = "") -> str:
-    match = _OG_IMAGE_PROP_FIRST_RE.search(
+    match = _OG_IMAGE_PROP_FIRST_RE.search(html_text) or _OG_IMAGE_CONTENT_FIRST_RE.search(
         html_text
-    ) or _OG_IMAGE_CONTENT_FIRST_RE.search(html_text)
+    )
     if not match:
         return ""
     raw_url = html.unescape(match.group(1)).strip()
@@ -227,7 +231,7 @@ def _extract_og_image(html_text: str, base_url: str = "") -> str:
     return resolved if parsed.scheme in {"http", "https"} and parsed.hostname else ""
 
 
-def _extract_rss_image_url(node: ET.Element) -> str:
+def _extract_rss_image_url(node: Element) -> str:
     for el in node.iter():
         tag = el.tag.lower()
         if not ("enclosure" in tag or "thumbnail" in tag or "content" in tag):
@@ -256,7 +260,7 @@ def _parse_rss_xml(
     limit: int = 20,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    root = ET.fromstring(xml_bytes)
+    root = DefusedET.fromstring(xml_bytes)
     channel_title = _clean_plain_text(root.findtext("./channel/title"))
     fallback_source = default_source or channel_title
     channel_items = root.findall("./channel/item")
@@ -421,8 +425,8 @@ def _parse_youtube_caption_xml(raw_xml: str) -> str:
     if not raw_xml or not raw_xml.strip():
         return ""
     try:
-        root = ET.fromstring(raw_xml)
-    except ET.ParseError:
+        root = DefusedET.fromstring(raw_xml)
+    except (DefusedET.ParseError, DefusedXmlException):
         return ""
     segments: list[str] = []
     for el in root.iter():
@@ -456,9 +460,7 @@ class WebIntegration:
         user_language: str = "ru",
     ) -> None:
         self._tavily_api_key = tavily_api_key.strip()
-        self._city_rss_urls = [
-            url.strip() for url in (city_rss_urls or ()) if url.strip()
-        ]
+        self._city_rss_urls = [url.strip() for url in (city_rss_urls or ()) if url.strip()]
         self._user_language = normalize_user_language(user_language)
 
     @property
@@ -507,9 +509,7 @@ class WebIntegration:
 
         limit = max(1, min(max_results, 12))
         clamped_days = max(1, min(days, 30))
-        freshness = (
-            "day" if clamped_days <= 2 else ("week" if clamped_days <= 7 else "month")
-        )
+        freshness = "day" if clamped_days <= 2 else ("week" if clamped_days <= 7 else "month")
 
         if self._tavily_api_key:
             tavily_res = await self._search_tavily(
@@ -590,9 +590,7 @@ class WebIntegration:
                     resp.raise_for_status()
                     data = resp.json()
             except Exception:
-                logger.warning(
-                    "Tavily search failed, falling back to RSS/ddgs", exc_info=True
-                )
+                logger.warning("Tavily search failed, falling back to RSS/ddgs", exc_info=True)
                 return None
 
             raw_items = data.get("results", [])[: max_results * 2]
@@ -616,9 +614,7 @@ class WebIntegration:
             results = (
                 _sort_and_format_results(enriched, max_results)
                 if topic == "news"
-                else [{k: v for k, v in it.items() if k != "_ts"} for it in enriched][
-                    :max_results
-                ]
+                else [{k: v for k, v in it.items() if k != "_ts"} for it in enriched][:max_results]
             )
             return {
                 "source": "tavily",
@@ -659,14 +655,12 @@ class WebIntegration:
         now = datetime.now(UTC)
         try:
             parsed = _parse_rss_xml(resp.content, limit=max_results, now=now)
-        except ET.ParseError:
+        except (DefusedET.ParseError, DefusedXmlException):
             logger.info("Google News RSS returned non-XML response for '%s'", query)
             return []
 
         cutoff = now - timedelta(days=days + 1)
-        fresh = [
-            item for item in parsed if item.get("_ts") is None or item["_ts"] >= cutoff
-        ]
+        fresh = [item for item in parsed if item.get("_ts") is None or item["_ts"] >= cutoff]
         return _sort_and_format_results(fresh, max_results)
 
     async def _search_ddgs_news(
@@ -695,6 +689,12 @@ class WebIntegration:
                             )
                         )
                 except Exception:
+                    logger.debug(
+                        "DDGS news search failed for '%s' (timelimit=%s)",
+                        query,
+                        tl,
+                        exc_info=True,
+                    )
                     continue
                 if raw:
                     items: list[dict[str, Any]] = []
@@ -706,9 +706,7 @@ class WebIntegration:
                                 "title": str(item.get("title", "")),
                                 "source": str(item.get("source", "")),
                                 "url": str(item.get("url") or item.get("href") or ""),
-                                "published_at": pub_dt.isoformat()
-                                if pub_dt
-                                else pub_raw,
+                                "published_at": pub_dt.isoformat() if pub_dt else pub_raw,
                                 "content": str(item.get("body", ""))[:500],
                                 "_ts": pub_dt,
                             }
@@ -944,9 +942,7 @@ class WebIntegration:
             if not clean_city:
                 return []
 
-            city_feeds: list[tuple[str, str]] = [
-                ("", url) for url in self._city_rss_urls
-            ]
+            city_feeds: list[tuple[str, str]] = [("", url) for url in self._city_rss_urls]
 
             async def _safe_search() -> dict[str, Any]:
                 try:
@@ -957,9 +953,7 @@ class WebIntegration:
                         language=self._user_language,
                     )
                 except Exception:
-                    logger.warning(
-                        "City news fetch failed for '%s'", clean_city, exc_info=True
-                    )
+                    logger.warning("City news fetch failed for '%s'", clean_city, exc_info=True)
                     return {}
 
             if city_feeds:
@@ -973,15 +967,11 @@ class WebIntegration:
 
             cutoff = now - timedelta(hours=72)
             raw_search = list(search_res.get("results") or [])
-            city_stem = (
-                clean_city.lower()[:5] if len(clean_city) >= 5 else clean_city.lower()
-            )
+            city_stem = clean_city.lower()[:5] if len(clean_city) >= 5 else clean_city.lower()
 
             combined: list[dict[str, Any]] = []
             for item in [*rss_items, *raw_search]:
-                pub_dt = _parse_published_at(
-                    str(item.get("published_at") or ""), now=now
-                )
+                pub_dt = _parse_published_at(str(item.get("published_at") or ""), now=now)
                 if pub_dt is not None and pub_dt < cutoff:
                     continue
                 copy = dict(item)
@@ -1071,9 +1061,7 @@ class WebIntegration:
                     payload = player_resp.json()
                     vd = payload.get("videoDetails") or {}
                     title = _WHITESPACE_RE.sub(" ", str(vd.get("title") or "")).strip()
-                    author = _WHITESPACE_RE.sub(
-                        " ", str(vd.get("author") or "")
-                    ).strip()
+                    author = _WHITESPACE_RE.sub(" ", str(vd.get("author") or "")).strip()
                     duration = _format_duration_seconds(vd.get("lengthSeconds"))
                     description = _WHITESPACE_RE.sub(
                         " ", str(vd.get("shortDescription") or "")
@@ -1082,9 +1070,7 @@ class WebIntegration:
                     tracks = (payload.get("captions") or {}).get(
                         "playerCaptionsTracklistRenderer", {}
                     ).get("captionTracks") or []
-                    track = _pick_youtube_caption_track(
-                        tracks, preferred_lang=self._user_language
-                    )
+                    track = _pick_youtube_caption_track(tracks, preferred_lang=self._user_language)
                     if track is not None:
                         base_url = str(track.get("baseUrl") or "")
                         caption_lang = str(track.get("languageCode") or "")
@@ -1107,9 +1093,7 @@ class WebIntegration:
                     )
                     if oembed_resp.status_code == 200:
                         oembed = oembed_resp.json()
-                        title = _WHITESPACE_RE.sub(
-                            " ", str(oembed.get("title") or "")
-                        ).strip()
+                        title = _WHITESPACE_RE.sub(" ", str(oembed.get("title") or "")).strip()
                         if not author:
                             author = _WHITESPACE_RE.sub(
                                 " ", str(oembed.get("author_name") or "")
@@ -1130,9 +1114,7 @@ class WebIntegration:
             parts.append(f"Длительность: {duration}")
         if description:
             desc_preview = (
-                f"{description[:400].rstrip()}…"
-                if len(description) > 400
-                else description
+                f"{description[:400].rstrip()}…" if len(description) > 400 else description
             )
             parts.append(f"Описание: {desc_preview}")
 

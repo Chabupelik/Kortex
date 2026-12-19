@@ -62,9 +62,7 @@ class ChatService:
                     )
             except Exception:
                 logger.exception("Failed to transcribe forwarded voice message")
-            return ForwardedItem(
-                sender=sender, sent_at=sent_at, text="[Голосовое сообщение]"
-            )
+            return ForwardedItem(sender=sender, sent_at=sent_at, text="[Голосовое сообщение]")
 
         if message.photo and message.bot is not None:
             largest = message.photo[-1]
@@ -112,9 +110,7 @@ class ChatService:
                             image_bytes=buffer.getvalue(),
                             image_mime=guess_image_mime(doc.mime_type, name),
                         )
-                    extracted = extract_document_text(
-                        buffer.getvalue(), name, max_chars=1500
-                    )
+                    extracted = extract_document_text(buffer.getvalue(), name, max_chars=1500)
                     if extracted:
                         prefix = f"{text}\n" if text else ""
                         return ForwardedItem(
@@ -136,12 +132,8 @@ class ChatService:
             return ForwardedItem(sender=sender, sent_at=sent_at, text="[Видео]")
         if message.sticker:
             emoji = getattr(message.sticker, "emoji", "") or ""
-            return ForwardedItem(
-                sender=sender, sent_at=sent_at, text=f"[Стикер {emoji}]".strip()
-            )
-        return ForwardedItem(
-            sender=sender, sent_at=sent_at, text="[Вложение без текста]"
-        )
+            return ForwardedItem(sender=sender, sent_at=sent_at, text=f"[Стикер {emoji}]".strip())
+        return ForwardedItem(sender=sender, sent_at=sent_at, text="[Вложение без текста]")
 
     @staticmethod
     async def _clear_forward_prompt_markup(
@@ -199,7 +191,12 @@ class ChatService:
                     )
                     return
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Could not edit forward prompt message %s in chat %s; sending new message",
+                        batch.prompt_message_id,
+                        batch.prompt_chat_id,
+                        exc_info=True,
+                    )
             sent = await bot.send_message(chat_id=cid, text=text, reply_markup=markup)
             forward_buffer.set_prompt_message(uid, cid, sent.message_id)
 
@@ -251,9 +248,7 @@ class ChatService:
             return
 
         response_text = (
-            f"🎙 {reply.transcribed_text}\n\n{reply.text}"
-            if reply.transcribed_text
-            else reply.text
+            f"🎙 {reply.transcribed_text}\n\n{reply.text}" if reply.transcribed_text else reply.text
         )
         await answer_long(message, response_text)
 
@@ -351,14 +346,10 @@ class ChatService:
                     extra_context=extra_context,
                 )
         except ValueError as exc:
-            await message.answer(
-                f"Неподдерживаемый формат файла: {exc}", parse_mode=None
-            )
+            await message.answer(f"Неподдерживаемый формат файла: {exc}", parse_mode=None)
             return
         except RateLimitError as exc:
-            logger.warning(
-                "Rate limit reached while processing document '%s': %s", filename, exc
-            )
+            logger.warning("Rate limit reached while processing document '%s': %s", filename, exc)
             await message.answer(format_rate_limit_message(exc), parse_mode=None)
             return
         except Exception:
@@ -380,9 +371,7 @@ class ChatService:
             return
 
         extra_context, fwd_images, prompt_ref = self._consume_pending_forwards(user.id)
-        await self._clear_forward_prompt_markup(
-            getattr(message, "bot", None), prompt_ref
-        )
+        await self._clear_forward_prompt_markup(getattr(message, "bot", None), prompt_ref)
 
         user_context = build_user_context(
             user,
@@ -415,16 +404,12 @@ class ChatService:
     async def analyze_forwarded_callback(self, call: types.CallbackQuery) -> None:
         msg = call.message
         if self._forward_buffer is None:
-            await call.answer(
-                "Пересланные сообщения уже неактуальны.", show_alert=False
-            )
+            await call.answer("Пересланные сообщения уже неактуальны.", show_alert=False)
             return
 
         popped = self._forward_buffer.pop_pending(call.from_user.id)
         if popped is None:
-            await call.answer(
-                "Пересланные сообщения уже неактуальны.", show_alert=False
-            )
+            await call.answer("Пересланные сообщения уже неактуальны.", show_alert=False)
             if isinstance(msg, types.Message):
                 with contextlib.suppress(Exception):
                     await msg.edit_reply_markup(reply_markup=None)
@@ -435,9 +420,7 @@ class ChatService:
             return
 
         with contextlib.suppress(Exception):
-            await msg.edit_text(
-                "🧠 Разбираю пересланные сообщения...", reply_markup=None
-            )
+            await msg.edit_text("🧠 Разбираю пересланные сообщения...", reply_markup=None)
 
         user_context = build_user_context(call.from_user, msg.chat, input_mode="text")
         try:

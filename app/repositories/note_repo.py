@@ -49,9 +49,7 @@ class NoteRepository(BaseRepository[Note]):
             stmt = stmt.where(Note.category.ilike(category.strip()))
         if query and query.strip():
             pattern = f"%{query.strip()}%"
-            stmt = stmt.where(
-                or_(Note.title.ilike(pattern), Note.content.ilike(pattern))
-            )
+            stmt = stmt.where(or_(Note.title.ilike(pattern), Note.content.ilike(pattern)))
         stmt = stmt.order_by(Note.id.desc()).limit(limit)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())

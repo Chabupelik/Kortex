@@ -38,11 +38,7 @@ def _clean_json_schema(node: Any, in_properties: bool = False) -> Any:
             else:
                 cleaned[key] = _clean_json_schema(value, in_properties=False)
 
-        if (
-            not in_properties
-            and "anyOf" in cleaned
-            and isinstance(cleaned["anyOf"], list)
-        ):
+        if not in_properties and "anyOf" in cleaned and isinstance(cleaned["anyOf"], list):
             non_null = [
                 opt
                 for opt in cleaned["anyOf"]

@@ -41,9 +41,7 @@ class TaskRepository(BaseRepository[Task]):
             stmt = stmt.where(Task.status == status)
         if project:
             stmt = stmt.where(Task.project.ilike(project.strip()))
-        stmt = stmt.order_by(Task.deadline.asc().nulls_last(), Task.id.desc()).limit(
-            limit
-        )
+        stmt = stmt.order_by(Task.deadline.asc().nulls_last(), Task.id.desc()).limit(limit)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
